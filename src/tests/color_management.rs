@@ -538,3 +538,46 @@ fn auto_hdr_returns_to_sdr_on_fullscreen_content_change() {
     f.double_roundtrip(id);
     assert!(!f.niri().output_blend_description(&output).is_hdr());
 }
+
+#[test]
+fn auto_hdr_reports_presented_signal_while_modeset_is_pending_or_rejected() {
+    let mut f = fixture_with_hdr_mode(niri_config::output::HdrMode::Auto);
+    let output = f.niri_output(1);
+    let id = f.add_client();
+    let surface = fullscreen_window(&mut f, id);
+    f.niri()
+        .output_state
+        .get_mut(&output)
+        .unwrap()
+        .presented_hdr = Some(false);
+    f.client(id).create_and_attach_bt2100_description(&surface);
+    surface.commit();
+    f.double_roundtrip(id);
+
+    // The client requests HDR, but the last successful presentation was SDR.
+    assert!(f.niri().output_hdr_image_description(&output).is_some());
+    assert!(!f.niri().output_blend_description(&output).is_hdr());
+    f.client(id).probe_surface_preferred(&surface);
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.info_tf, Some(TransferFunction::St2084Pq));
+
+    // Simulate an HDR page flip followed by a pending switch back to SDR.
+    f.niri()
+        .output_state
+        .get_mut(&output)
+        .unwrap()
+        .presented_hdr = Some(true);
+    assert!(f.niri().output_blend_description(&output).is_hdr());
+    f.client(id).window(&surface).unset_fullscreen();
+    f.double_roundtrip(id);
+    f.client(id).window(&surface).ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert!(f.niri().output_hdr_image_description(&output).is_none());
+    assert!(f.niri().output_blend_description(&output).is_hdr());
+    f.niri()
+        .output_state
+        .get_mut(&output)
+        .unwrap()
+        .presented_hdr = Some(false);
+    assert!(!f.niri().output_blend_description(&output).is_hdr());
+}

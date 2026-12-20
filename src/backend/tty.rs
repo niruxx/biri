@@ -415,8 +415,6 @@ struct Surface {
     /// `Colorspace` (with BT2020_RGB) and `HDR_OUTPUT_METADATA` properties, and the sink's EDID
     /// advertises the PQ EOTF.
     hdr_supported: bool,
-    /// HDR signalling confirmed at the last page flip.
-    hdr_active: bool,
     /// HDR capabilities parsed from the sink's EDID.
     edid_hdr: EdidHdrInfo,
     /// Valid range of the connector's `max bpc` property, if it has one.
@@ -1918,7 +1916,6 @@ impl Tty {
             name: output_name,
             connector: connector.handle(),
             hdr_supported,
-            hdr_active: false,
             edid_hdr,
             max_bpc_range,
             failed_color_state: None,
@@ -1938,6 +1935,10 @@ impl Tty {
         assert!(res.is_none(), "crtc must not have already existed");
 
         niri.add_output(output.clone(), Some(refresh_interval(mode)), vrr_enabled);
+        // Start with SDR until the first successful page flip.
+        if let Some(state) = niri.output_state.get_mut(&output) {
+            state.presented_hdr = Some(false);
+        }
 
         if niri.monitors_active {
             // Redraw the new monitor.
@@ -2147,8 +2148,8 @@ impl Tty {
             Ok(Some((mut feedback, target_presentation_time, hdr_active))) => {
                 // frame_submitted can already have submitted the next frame. Report
                 // the blend space that travelled with this presentation feedback.
-                if surface.hdr_active != hdr_active {
-                    surface.hdr_active = hdr_active;
+                if output_state.presented_hdr != Some(hdr_active) {
+                    output_state.presented_hdr = Some(hdr_active);
                     if let Some(info) = device.known_crtcs.get(&crtc) {
                         if let Some(ipc) = self.ipc_outputs.lock().unwrap().get_mut(&info.id) {
                             ipc.hdr_active = hdr_active;
@@ -2778,21 +2779,22 @@ impl Tty {
                     });
                 let vrr_enabled = surface.is_some_and(|surface| surface.compositor.vrr_enabled());
 
-                let logical = niri
-                    .global_space
-                    .outputs()
-                    .find(|output| {
-                        if VirtualOutputMarker::is_virtual(output) {
-                            return false;
-                        }
+                let mapped_output = niri.global_space.outputs().find(|output| {
+                    if VirtualOutputMarker::is_virtual(output) {
+                        return false;
+                    }
 
-                        let Some(tty_state) = output.user_data().get::<TtyOutputState>() else {
-                            return false;
-                        };
+                    let Some(tty_state) = output.user_data().get::<TtyOutputState>() else {
+                        return false;
+                    };
 
-                        tty_state.node == *node && tty_state.crtc == crtc
-                    })
-                    .map(logical_output);
+                    tty_state.node == *node && tty_state.crtc == crtc
+                });
+                let logical = mapped_output.map(logical_output);
+                let hdr_active = mapped_output
+                    .and_then(|output| niri.output_state.get(output))
+                    .and_then(|state| state.presented_hdr)
+                    .unwrap_or(false);
 
                 let id = device.known_crtcs.get(&crtc).map(|info| info.id);
                 let id = id.unwrap_or_else(|| {
@@ -2823,7 +2825,7 @@ impl Tty {
                     logical,
                     max_bpc,
                     hdr_supported: surface.is_some_and(|s| s.hdr_supported),
-                    hdr_active: surface.is_some_and(|s| s.hdr_active),
+                    hdr_active,
                 };
 
                 ipc_outputs.insert(id, ipc_output);

@@ -880,6 +880,9 @@ pub struct OutputState {
     /// The blend-space image description last notified to color-management clients for this
     /// output, to avoid spurious `image_description_changed` events.
     pub blend_description: Option<ImageDescription>,
+    /// HDR signalling at the last page flip. Backends without DRM feedback
+    /// leave this unset and derive the blend space from the content.
+    pub presented_hdr: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -3236,7 +3239,15 @@ impl Niri {
         match hdr.mode {
             HdrMode::On => Self::hdr_blend_description(&hdr, caps),
             HdrMode::Auto => {
-                if self.output_hdr_image_description(output).is_some() {
+                // A client can commit PQ before the connector switches, or the
+                // driver can reject the modeset. Keep the preferred surface
+                // description independent so clients can still request HDR.
+                let active = self
+                    .output_state
+                    .get(output)
+                    .and_then(|state| state.presented_hdr)
+                    .unwrap_or_else(|| self.output_hdr_image_description(output).is_some());
+                if active {
                     Self::hdr_blend_description(&hdr, caps)
                 } else {
                     ImageDescription::SRGB
@@ -4123,6 +4134,7 @@ impl Niri {
             panel_redraw_pending: Cell::new(false),
             panel_hits: RefCell::new(Vec::new()),
             blend_description: None,
+            presented_hdr: None,
         };
         let rv = self.output_state.insert(output.clone(), state);
         assert!(rv.is_none(), "output was already tracked");
