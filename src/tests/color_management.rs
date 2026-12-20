@@ -94,13 +94,15 @@ fn create_parametric_hdr_description_like_mpv() {
 /// Fixture whose output is `hdr mode="on"` with backend HDR capabilities injected, simulating an
 /// HDR-capable monitor on the TTY backend.
 fn fixture_with_hdr_mode_on() -> Fixture {
-    use niri_config::output::HdrMode;
+    fixture_with_hdr_mode(niri_config::output::HdrMode::On)
+}
 
+fn fixture_with_hdr_mode(mode: niri_config::output::HdrMode) -> Fixture {
     let mut config = Config::default();
     config.outputs.0.push(Output {
         name: "headless-1".to_owned(),
         hdr: Some(Hdr {
-            mode: HdrMode::On,
+            mode,
             ..Default::default()
         }),
         ..Default::default()
@@ -429,4 +431,110 @@ fn custom_primaries_description() {
             white: p3[3],
         })
     );
+}
+
+#[test]
+fn auto_hdr_follows_fullscreen_content_across_mixed_outputs() {
+    use crate::layout::ActivateWindow;
+
+    let mut config = Config::default();
+    for name in ["headless-1", "headless-2"] {
+        config.outputs.0.push(Output {
+            name: name.to_owned(),
+            hdr: Some(Hdr::default()),
+            ..Default::default()
+        });
+    }
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    f.add_output(2, (1920, 1080));
+    let hdr = f.niri_output(1);
+    let sdr = f.niri_output(2);
+    for (output, supported) in [(&hdr, true), (&sdr, false)] {
+        output.user_data().insert_if_missing(|| OutputHdrCaps {
+            supported,
+            max_luminance: 800,
+            min_luminance: 100,
+            max_frame_avg_luminance: 600,
+        });
+    }
+
+    f.niri_focus_output(1);
+    let id = f.add_client();
+    let surface = fullscreen_window(&mut f, id);
+    // Fullscreen offers PQ to the client without switching the connector yet.
+    f.client(id).probe_surface_preferred(&surface);
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.info_tf, Some(TransferFunction::St2084Pq));
+    assert!(!f.niri().output_blend_description(&hdr).is_hdr());
+
+    f.client(id).create_and_attach_hdr_description(
+        &surface,
+        TransferFunction::St2084Pq,
+        Primaries::Bt2020,
+        RenderIntent::Perceptual,
+    );
+    f.roundtrip(id);
+    surface.commit();
+    f.double_roundtrip(id);
+    assert!(f.niri().output_blend_description(&hdr).is_hdr());
+    assert!(!f.niri().output_blend_description(&sdr).is_hdr());
+
+    // Keyboard focus alone must not change either connector's signal.
+    f.niri_focus_output(2);
+    assert!(f.niri().output_blend_description(&hdr).is_hdr());
+    f.niri_focus_output(1);
+
+    for (target, expected_hdr) in [(&sdr, false), (&hdr, true)] {
+        f.niri()
+            .layout
+            .move_to_output(None, target, None, ActivateWindow::Yes);
+        f.double_roundtrip(id);
+        assert!(f.niri().output_hdr_image_description(target).is_some());
+        assert_eq!(
+            f.niri().output_blend_description(&hdr).is_hdr(),
+            expected_hdr
+        );
+        assert!(!f.niri().output_blend_description(&sdr).is_hdr());
+        f.client(id).requery_preferred();
+        f.double_roundtrip(id);
+        let tf = if expected_hdr {
+            TransferFunction::St2084Pq
+        } else {
+            TransferFunction::Srgb
+        };
+        assert_eq!(f.client(id).state.info_tf, Some(tf));
+    }
+
+    f.client(id).window(&surface).unset_fullscreen();
+    f.double_roundtrip(id);
+    f.client(id).window(&surface).ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert!(!f.niri().output_blend_description(&hdr).is_hdr());
+    assert!(!f.niri().output_blend_description(&sdr).is_hdr());
+}
+
+#[test]
+fn auto_hdr_returns_to_sdr_on_fullscreen_content_change() {
+    let mut f = fixture_with_hdr_mode(niri_config::output::HdrMode::Auto);
+    let output = f.niri_output(1);
+    let id = f.add_client();
+    let surface = fullscreen_window(&mut f, id);
+    let color = f.client(id).create_and_attach_hdr_description(
+        &surface,
+        TransferFunction::St2084Pq,
+        Primaries::Bt2020,
+        RenderIntent::Perceptual,
+    );
+    surface.commit();
+    f.double_roundtrip(id);
+    assert!(f.niri().output_blend_description(&output).is_hdr());
+
+    // Color descriptions are double-buffered. Keep HDR until the SDR commit.
+    color.unset_image_description();
+    f.roundtrip(id);
+    assert!(f.niri().output_blend_description(&output).is_hdr());
+    surface.commit();
+    f.double_roundtrip(id);
+    assert!(!f.niri().output_blend_description(&output).is_hdr());
 }
