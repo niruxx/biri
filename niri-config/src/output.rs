@@ -174,6 +174,8 @@ pub struct Vrr {
 /// only acted upon for outputs whose driver exposes the corresponding DRM connector properties.
 #[derive(knuffel::Decode, Debug, Clone, PartialEq, Default)]
 pub struct Hdr {
+    #[knuffel(child)]
+    pub screenshots: bool,
     /// When HDR engages on this output.
     #[knuffel(property, str, default)]
     pub mode: HdrMode,

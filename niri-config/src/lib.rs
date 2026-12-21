@@ -1840,6 +1840,7 @@ mod tests {
                         hdr: Some(
                             Hdr {
                                 mode: On,
+                                screenshots: false,
                                 reference_luminance: Some(
                                     FloatOrInt(
                                         203.0,

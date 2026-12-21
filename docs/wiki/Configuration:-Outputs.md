@@ -436,7 +436,7 @@ Rec.2020, sRGB or custom primaries. Untagged surfaces, including untagged
 XWayland windows, use sRGB. Restart after enabling the first or removing the
 last color-managed output to change protocol availability.
 
-Screenshots and screencasts use SDR sRGB. They apply source conversions and
+By default screenshots and screencasts use SDR sRGB. They apply source conversions and
 tone map HDR highlights without embedding the monitor calibration. Managed
 captures blend in linear light and retain window transparency. Global shaders
 sampling the composited desktop on a managed output receive linear Rec.2020
@@ -472,7 +472,11 @@ The optional `reference-luminance` child (in cd/m²) is the luminance that SDR w
 an SDR application) is displayed at while the output is in HDR. Defaults to 203 (the BT.2408
 reference); raise it if the SDR desktop looks too dim next to HDR content.
 
-Screenshots and screencasts convert HDR content to SDR.
+The optional `screenshots` flag saves whole-output screenshots in HDR mode
+as 16-bit RGB PNGs with 10-bit BT.2020 PQ samples and a `cICP` chunk.
+These omit display calibration. Use an HDR-aware viewer.
+If PQ capture fails, Biri retries in SDR. Window and selection captures and
+screencasts continue to use SDR.
 
 ```kdl
 // Enable HDR on the internal display.

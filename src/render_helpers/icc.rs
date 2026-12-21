@@ -976,6 +976,19 @@ fn egl_fp16_scene_resolve() {
     assert!(retry.scene.is_some());
     renderer.cancel_scene();
 
+    super::blend::set_sdr_capture_blend(&mut renderer, Some(203.));
+    let pq = capture::render_pq(&mut renderer, (16, 8).into(), |renderer, target| {
+        let mut frame = renderer.render(target, (16, 8).into(), Transform::Normal)?;
+        let full = Rectangle::from_size((16, 8).into());
+        frame.clear(Color32F::new(1., 1., 1., 1.), &[full])?;
+        Ok(frame.finish()?)
+    })
+    .unwrap();
+    let word = u32::from_ne_bytes(pq[..4].try_into().unwrap());
+    for shift in [0, 10, 20] {
+        assert!(((word >> shift) & 1023).abs_diff(594) <= 2, "{word:#x}");
+    }
+
     // Half-white over black should match the display. Over transparent black,
     // the encoded result must remain premultiplied and retain alpha.
     super::blend::set_sdr_capture_blend(&mut renderer, Some(203.));
