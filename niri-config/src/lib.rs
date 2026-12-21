@@ -1306,12 +1306,16 @@ mod tests {
             icc-intent "perceptual"
             hdr mode="on" {
                 icc-profile "/tmp/pq.icc"
+                peak-luminance 600
+                tone-map
             }
         }"#,
         );
         let output = &config.outputs.0[0];
         assert_eq!(output.icc_intent, crate::output::IccIntent::Perceptual);
         let hdr = output.hdr.as_ref().unwrap();
+        assert!(hdr.tone_map);
+        assert_eq!(hdr.peak_luminance.unwrap().0, 600.);
         assert_eq!(hdr.icc_profile.as_deref(), Some("/tmp/pq.icc"));
         assert!(Config::parse_mem(r#"output "DP-1" { icc-intent "invalid"; }"#).is_err());
     }
@@ -1864,6 +1868,8 @@ mod tests {
                                     ),
                                 ),
                                 icc_profile: None,
+                                tone_map: false,
+                                peak_luminance: None,
                             },
                         ),
                         icc_profile: None,

@@ -188,6 +188,7 @@ pub struct OutputProfile {
     event_loop: Option<LoopHandle<'static, crate::niri::State>>,
     intent: IccIntent,
     hdr_path: Option<String>,
+    peak: f32,
     edid_stem: Option<String>,
 }
 
@@ -210,11 +211,26 @@ impl OutputProfile {
         &mut self,
         event_loop: &LoopHandle<'static, crate::niri::State>,
         config: Option<&niri_config::output::Output>,
+        edid_peak: u16,
     ) {
         self.event_loop.get_or_insert_with(|| event_loop.clone());
         self.intent = config.map(|o| o.icc_intent).unwrap_or_default();
         let hdr = config.and_then(|o| o.hdr.as_ref());
         self.hdr_path = hdr.and_then(|h| h.icc_profile.clone());
+        let peak = hdr
+            .filter(|h| h.tone_map || h.peak_luminance.is_some())
+            .map(|h| {
+                h.peak_luminance
+                    .map(|n| n.0 as f32)
+                    .unwrap_or(f32::from(edid_peak))
+                    .min(10000.)
+                    / 10000.
+            })
+            .unwrap_or(0.);
+        if peak != self.peak {
+            self.peak = peak;
+            self.id = None;
+        }
     }
 
     fn refresh(
@@ -357,6 +373,7 @@ impl OutputProfile {
             lut,
             scene: self.scene.clone(),
             hdr,
+            peak: self.peak,
             levels,
             area: Rectangle::from_size(output_size(output)),
         })
@@ -409,6 +426,7 @@ pub struct IccElement {
     lut: Option<GlesTexture>,
     pub scene: Option<GlesTexture>,
     hdr: bool,
+    peak: f32,
     levels: f32,
     area: Rectangle<f64, Logical>,
 }
@@ -483,6 +501,7 @@ impl RenderElement<GlesRenderer> for IccElement {
             vec![
                 Uniform::new("screen_size", (size.w as f32, size.h as f32)),
                 Uniform::new("output_mode", mode),
+                Uniform::new("output_peak", self.peak),
                 Uniform::new("levels", self.levels),
             ]
             .into(),
@@ -861,6 +880,7 @@ fn egl_icc_gpu_lookup() {
             lut: Some(lut.clone()),
             scene: None,
             hdr: false,
+            peak: 0.,
             levels: 255.,
             area: Rectangle::from_size(transform.transform_size((32., 16.).into())),
         };
@@ -1045,11 +1065,22 @@ fn egl_fp16_scene_resolve() {
         .program(ProgramType::Scoped(key, 0))
         .is_some());
     cases.push((None, true, Color32F::new(2., 2., 2., 1.), [192; 3]));
+    cases.push((
+        Some("peak-test".into()),
+        true,
+        Color32F::new(2., 2., 2., 1.),
+        [165; 3],
+    ));
     for transform in [Transform::Normal, Transform::_90] {
         output.change_current_state(Some(mode), Some(transform), None, None);
         for (config, hdr, color, expected) in cases.iter().cloned() {
             let area: Rectangle<i32, Physical> =
                 Rectangle::from_size(transform.transform_size((16, 8).into()));
+            calibration.peak = if config.as_deref() == Some("peak-test") {
+                0.04
+            } else {
+                0.
+            };
             let elem = calibration
                 .element(
                     &mut renderer,

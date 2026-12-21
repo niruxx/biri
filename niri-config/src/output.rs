@@ -187,6 +187,10 @@ pub struct Hdr {
     /// Optional RGB display profile measured in full-range PQ mode.
     #[knuffel(child, unwrap(argument))]
     pub icc_profile: Option<String>,
+    #[knuffel(child)]
+    pub tone_map: bool,
+    #[knuffel(child, unwrap(argument))]
+    pub peak_luminance: Option<FloatOrInt<1, 10000>>,
 }
 
 /// When HDR engages on an `hdr`-enabled output.

@@ -481,7 +481,7 @@ reference); raise it if the SDR desktop looks too dim next to HDR content.
 For optional calibration, use a separate RGB display profile measured in
 HDR mode. The nested `icc-profile` requires an explicit path to a full-range
 PQ profile with a `cICP` tag. SDR profiles and automatic matching are
-unsuitable here. HDR calibration requires FP16.
+unsuitable here. HDR calibration and highlight compression require FP16.
 
 ```kdl
 output "DP-1" {
@@ -490,9 +490,16 @@ output "DP-1" {
     hdr mode="on" {
         reference-luminance 203
         icc-profile "~/profiles/panel-pq.icc"
+        peak-luminance 600
     }
 }
 ```
+
+Use `tone-map` to compress highlights toward the EDID peak, or set
+`peak-luminance` in cd/m² to enable compression with an explicit peak.
+Compression is off by default and skipped if the peak is unknown or at
+or below reference white. It starts at 75% of peak or reference white,
+whichever is higher. Avoid enabling this if the display already maps highlights.
 
 Screenshots and screencasts convert HDR content to SDR.
 
