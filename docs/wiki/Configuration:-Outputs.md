@@ -393,25 +393,31 @@ output "eDP-1" {
 ```
 
 On the TTY backend, Biri converts the composited desktop to the monitor's
-device values using Little CMS with relative colorimetric intent. It applies
+device values using Little CMS. The output setting `icc-intent` accepts
+`"relative-colorimetric"` (default), `"absolute-colorimetric"`, `"perceptual"`
+or `"saturation"`. The result depends on the tables supplied by the profile.
+Biri applies
 embedded video card calibration curves (`vcgt`) after conversion. Avoid loading
 the same calibration with a separate gamma utility. The cursor is composited
 in software and direct scanout is disabled while calibration is active.
 Screenshots and screencasts omit the monitor transform. HDR frames bypass
 the SDR profile, which resumes when the output returns to SDR.
 
-Changing or removing the path takes effect on configuration reload. If the
-profile cannot be read or used, Biri logs a warning and uses uncalibrated SDR.
-Use an absolute path or a path starting with `~/`.
+Use an absolute path or one starting with `~/`. Changing the path takes
+effect on configuration reload. Biri checks the active file once a second
+and builds the transform in the background. An invalid replacement keeps
+the previous transform until a valid file appears. Removing a file clears
+its transform. Frames can appear uncalibrated while a profile first loads.
 
-For automatic matching, set `icc-profile "auto"`. Biri looks under
-`$XDG_DATA_HOME/icc` (normally `~/.local/share/icc`) for the monitor's
-`Make Model Serial.icc` first, then its connector name, for example `DP-1.icc`.
-If neither matches, Biri also checks for `edid-<hash>.icc` files created by
-colord. The hash is the lowercase MD5 checksum of the complete EDID, including
-extension blocks. Biri tries `.icm` after `.icc` for each name. Matching is case sensitive.
-Biri caches the result until you reconnect the monitor or switch away from
-`"auto"` and back. If no file matches, the output uses uncalibrated sRGB.
+For automatic SDR matching, set `icc-profile "auto"`. Biri checks these in order.
+
+1. `Make Model Serial.icc` under `$XDG_DATA_HOME/icc` (normally `~/.local/share/icc`).
+2. The connector name in the same directory, for example `DP-1.icc`.
+3. `edid-<hash>.icc` in the same directory, where the hash is the lowercase
+   MD5 checksum of the complete EDID including extension blocks.
+
+Filename matching is case sensitive. Biri tries `.icm` after `.icc` for each
+name. With no match the output uses uncalibrated sRGB.
 
 ### `linear-compositing`
 

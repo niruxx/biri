@@ -1299,6 +1299,19 @@ mod tests {
     }
 
     #[test]
+    fn color_settings() {
+        let config = do_parse(
+            r#"output "DP-1" {
+            icc-profile "auto"
+            icc-intent "perceptual"
+        }"#,
+        );
+        let output = &config.outputs.0[0];
+        assert_eq!(output.icc_intent, crate::output::IccIntent::Perceptual);
+        assert!(Config::parse_mem(r#"output "DP-1" { icc-intent "invalid"; }"#).is_err());
+    }
+
+    #[test]
     fn parse() {
         let parsed = do_parse(
             r##"
@@ -1848,6 +1861,7 @@ mod tests {
                             },
                         ),
                         icc_profile: None,
+                        icc_intent: RelativeColorimetric,
                         linear_compositing: false,
                         mode: Some(
                             Mode {
@@ -1901,6 +1915,7 @@ mod tests {
                         max_bpc: None,
                         hdr: None,
                         icc_profile: None,
+                        icc_intent: RelativeColorimetric,
                         linear_compositing: false,
                         mode: Some(
                             Mode {
@@ -1935,6 +1950,7 @@ mod tests {
                         max_bpc: None,
                         hdr: None,
                         icc_profile: None,
+                        icc_intent: RelativeColorimetric,
                         linear_compositing: false,
                         mode: None,
                         modeline: Some(

@@ -68,6 +68,8 @@ pub struct Output {
     pub hdr: Option<Hdr>,
     #[knuffel(child, unwrap(argument))]
     pub icc_profile: Option<String>,
+    #[knuffel(child, unwrap(argument, str), default)]
+    pub icc_intent: IccIntent,
     #[knuffel(child)]
     pub linear_compositing: bool,
     #[knuffel(child)]
@@ -128,6 +130,7 @@ impl Default for Output {
             max_bpc: None,
             hdr: None,
             icc_profile: None,
+            icc_intent: IccIntent::default(),
             linear_compositing: false,
             mode: None,
             modeline: None,
@@ -901,5 +904,31 @@ mod tests {
             chain.is_empty(),
             "a pass must not resolve a user preset: {chain:?}"
         );
+    }
+}
+
+/// Rendering intent for the compositor-to-display transform.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IccIntent {
+    #[default]
+    RelativeColorimetric,
+    Perceptual,
+    AbsoluteColorimetric,
+    Saturation,
+}
+
+impl FromStr for IccIntent {
+    type Err = miette::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "relative-colorimetric" => Ok(Self::RelativeColorimetric),
+            "perceptual" => Ok(Self::Perceptual),
+            "absolute-colorimetric" => Ok(Self::AbsoluteColorimetric),
+            "saturation" => Ok(Self::Saturation),
+            _ => Err(miette::miette!(
+                "expected relative-colorimetric, perceptual, absolute-colorimetric or saturation"
+            )),
+        }
     }
 }

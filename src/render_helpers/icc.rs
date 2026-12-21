@@ -1,4 +1,4 @@
-//! Convert ICC-tagged surfaces into Rec.2020, then calibrate the final SDR display.
+//! Convert ICC-tagged surfaces into Rec.2020, then calibrate the final SDR or PQ display.
 //! Captures share the source conversion but skip the device transform.
 use std::path::Path;
 
@@ -7,6 +7,7 @@ use lcms2::{
     ColorSpaceSignature, Intent, PixelFormat, Profile, ProfileClassSignature, Tag, TagSignature,
     Transform as CmsTransform,
 };
+use niri_config::output::IccIntent;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
 use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform};
@@ -15,9 +16,13 @@ use smithay::backend::renderer::{
     Frame as _, FrameContext as _, ImportMem, Offscreen, Texture as _,
 };
 use smithay::output::Output;
+use smithay::reexports::calloop::LoopHandle;
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
 
+mod monitor;
+
+use self::monitor::{Monitor, Request};
 use super::capture;
 use super::renderer::AsGlesFrame as _;
 use super::shader_element::ShaderRenderElement;
@@ -30,34 +35,55 @@ const N: usize = 33;
 // A gamma shaper gives the 33-cube enough samples near black. The shaders
 // decode it before blending and apply its inverse before the display lookup.
 fn working_profile() -> Result<Profile> {
-    use lcms2::{CIExyY, CIExyYTRIPLE, ToneCurve};
+    rec2020_profile(&lcms2::ToneCurve::new(2.2))
+}
+
+fn rec2020_profile(curve: &lcms2::ToneCurve) -> Result<Profile> {
+    use lcms2::{CIExyY, CIExyYTRIPLE};
     let xy = |x, y| CIExyY { x, y, Y: 1. };
     let primaries = CIExyYTRIPLE {
         Red: xy(0.708, 0.292),
         Green: xy(0.170, 0.797),
         Blue: xy(0.131, 0.046),
     };
-    let curve = ToneCurve::new(2.2);
+
     Ok(Profile::new_rgb(
         &xy(0.3127, 0.3290),
         &primaries,
-        &[&curve; 3],
+        &[curve; 3],
     )?)
 }
 
+#[cfg(test)]
 fn display_lut(data: &[u8], wide: bool) -> Result<Vec<u8>> {
+    output_lut(data, wide, false, IccIntent::default())
+}
+
+fn output_lut(data: &[u8], wide: bool, hdr: bool, intent: IccIntent) -> Result<Vec<u8>> {
     let display = Profile::new_icc(data)?;
     ensure!(
         display.device_class() == ProfileClassSignature::DisplayClass
             && display.color_space() == ColorSpaceSignature::RgbData,
         "expected an RGB display profile"
     );
+    let intent = match intent {
+        IccIntent::RelativeColorimetric => Intent::RelativeColorimetric,
+        IccIntent::AbsoluteColorimetric => Intent::AbsoluteColorimetric,
+        IccIntent::Perceptual => Intent::Perceptual,
+        IccIntent::Saturation => Intent::Saturation,
+    };
+    let signal = display.read_tag(TagSignature::CicpTag);
+    ensure!(!hdr, "HDR calibration is unavailable");
+    ensure!(
+        !matches!(signal,Tag::VideoSignal(s) if matches!(s.TransferCharacteristics,16|18)),
+        "PQ and HLG profiles cannot calibrate SDR"
+    );
     let input = if wide {
         working_profile()?
     } else {
         Profile::new_srgb()
     };
-    build_lut(&input, &display, Intent::RelativeColorimetric)
+    build_lut(&input, &display, intent)
 }
 
 pub fn source_lut(data: &[u8]) -> Result<Vec<u8>> {
@@ -81,13 +107,19 @@ fn build_lut(source: &Profile, display: &Profile, intent: Intent) -> Result<Vec<
         PixelFormat::RGB_16,
         intent,
     )?;
-    // Each row packs N blue slices side by side. Keep the layout in sync with lut.frag.
-    let mut pixels: Vec<_> = (0..N * N * N)
-        .map(|i| {
-            [i % N, i / (N * N), i / N % N].map(|c| ((c * 65535 + (N - 1) / 2) / (N - 1)) as u16)
-        })
-        .collect();
+    let mut pixels = lattice()
+        .map(|rgb| rgb.map(|c| ((c * 65535 + (N - 1) / 2) / (N - 1)) as u16))
+        .collect::<Vec<_>>();
     transform.transform_in_place(&mut pixels);
+    Ok(pack_lut(display, pixels))
+}
+
+// Each row packs N blue slices side by side. Keep in sync with lut.frag.
+fn lattice() -> impl Iterator<Item = [usize; 3]> {
+    (0..N * N * N).map(|i| [i % N, i / (N * N), i / N % N])
+}
+
+fn pack_lut(display: &Profile, mut pixels: Vec<[u16; 3]>) -> Vec<u8> {
     if let Tag::VcgtCurves(curves) = display.read_tag(TagSignature::VcgtTag) {
         for pixel in &mut pixels {
             for (channel, curve) in pixel.iter_mut().zip(curves.iter()) {
@@ -102,7 +134,7 @@ fn build_lut(source: &Profile, display: &Profile, intent: Intent) -> Result<Vec<
             bytes.push(255);
         }
     }
-    Ok(bytes)
+    bytes
 }
 
 #[derive(Debug, Default)]
@@ -112,10 +144,11 @@ pub struct OutputProfile {
     scene: Option<GlesTexture>,
     id: Option<Id>,
     failed_size: Option<smithay::utils::Size<i32, Buffer>>,
-    wide: bool,
+    request: Option<Request>,
+    monitor: Option<Monitor>,
+    event_loop: Option<LoopHandle<'static, crate::niri::State>>,
+    intent: IccIntent,
     edid_stem: Option<String>,
-    auto_name: Option<String>,
-    auto_path: Option<String>,
 }
 
 impl OutputProfile {
@@ -133,20 +166,93 @@ impl OutputProfile {
         }
     }
 
-    fn load(renderer: &mut GlesRenderer, path: &Path, wide: bool) -> Result<GlesTexture> {
-        ensure!(
-            Shaders::get(renderer).icc.is_some(),
-            "ICC shader unavailable"
-        );
-        let expanded = expand_home(path)?;
-        let data = std::fs::read(expanded.as_deref().unwrap_or(path))?;
-        let lut = display_lut(&data, wide)?;
-        Ok(renderer.import_memory(
-            &lut,
-            Fourcc::Abgr8888,
-            ((N * N) as i32, (N * 2) as i32).into(),
-            false,
-        )?)
+    pub(crate) fn configure(
+        &mut self,
+        event_loop: &LoopHandle<'static, crate::niri::State>,
+        config: Option<&niri_config::output::Output>,
+    ) {
+        self.event_loop.get_or_insert_with(|| event_loop.clone());
+        self.intent = config.map(|o| o.icc_intent).unwrap_or_default();
+    }
+
+    fn refresh(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        name: &niri_config::OutputName,
+        path: Option<String>,
+        hdr: bool,
+        wide: bool,
+    ) {
+        let path = if hdr { None } else { path };
+        let request = path.map(|path| Request {
+            path,
+            hdr,
+            wide,
+            intent: self.intent,
+        });
+        let mut update = None;
+        if self.request != request {
+            self.request = request.clone();
+            self.monitor = None;
+            self.id = None;
+            self.active = None;
+            self.path = None;
+            if let Some(request) = request {
+                if let Some(handle) = &self.event_loop {
+                    match Monitor::start(
+                        handle,
+                        output.clone(),
+                        request.clone(),
+                        name.clone(),
+                        self.edid_stem.clone(),
+                    ) {
+                        Ok(monitor) => self.monitor = Some(monitor),
+                        Err(err) => warn!("cannot watch display profile: {err:#}"),
+                    }
+                }
+                if self.monitor.is_none() {
+                    let path = if request.path == "auto" {
+                        auto_profile(
+                            &name.format_make_model_serial_or_connector(),
+                            &name.connector,
+                            self.edid_stem.as_deref(),
+                        )
+                    } else {
+                        Some(request.path.clone())
+                    };
+                    if let Some(path) = path {
+                        match request.load(Path::new(&path)) {
+                            Ok(lut) => update = Some(Some((path, lut))),
+                            Err(err) => warn!("cannot apply ICC profile {path:?}: {err:#}"),
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(monitor) = &self.monitor {
+            update = monitor.take();
+        }
+        if let Some(update) = update {
+            self.id = None;
+            if let Some((path, lut)) = update {
+                match renderer.import_memory(
+                    &lut,
+                    Fourcc::Abgr8888,
+                    ((N * N) as i32, (N * 2) as i32).into(),
+                    false,
+                ) {
+                    Ok(texture) => {
+                        self.active = Some(texture);
+                        self.path = Some(path);
+                    }
+                    Err(err) => warn!("cannot upload display LUT: {err:?}"),
+                }
+            } else {
+                self.active = None;
+                self.path = None;
+            }
+        }
     }
 
     pub fn element(
@@ -159,17 +265,6 @@ impl OutputProfile {
         linear: bool,
         levels: f32,
     ) -> Option<IccElement> {
-        let path = if path.as_deref() == Some("auto") {
-            let key = name.format_make_model_serial_or_connector();
-            if self.auto_name.as_ref() != Some(&key) {
-                self.auto_path = auto_profile(&key, &name.connector, self.edid_stem.as_deref());
-                self.auto_name = Some(key);
-            }
-            self.auto_path.clone()
-        } else {
-            self.auto_name = None;
-            path
-        };
         let size = output
             .current_mode()?
             .size
@@ -203,22 +298,11 @@ impl OutputProfile {
             }
         }
         let wide = self.scene.is_some();
-        if self.path != path || self.wide != wide {
-            self.id = None;
-            self.wide = wide;
-            self.path = path;
-            self.active = self.path.as_deref().and_then(|path| {
-                Self::load(renderer, Path::new(path), wide)
-                    .map_err(|err| {
-                        warn!(
-                            "cannot apply ICC profile {path:?} to {}: {err:#}",
-                            output.name()
-                        );
-                    })
-                    .ok()
-            });
-        }
-        let lut = if hdr { None } else { self.active.clone() };
+        self.refresh(renderer, output, name, path, hdr, wide);
+        let lut = self
+            .active
+            .clone()
+            .filter(|_| Shaders::get(renderer).icc.is_some());
         if !wide && lut.is_none() {
             return None;
         }
@@ -234,22 +318,21 @@ impl OutputProfile {
 }
 
 fn auto_profile(key: &str, connector: &str, edid: Option<&str>) -> Option<String> {
+    let base = profile_directory()?;
+    match_profile(&base, key, connector, edid)?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+fn profile_directory() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
             Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share"))
         })?;
-    match match_profile(&base.join("icc"), key, connector, edid) {
-        Some(file) => file.into_os_string().into_string().ok(),
-        None => {
-            warn!(
-                "no ICC profile for {key:?} ({connector}) in {}",
-                base.join("icc").display()
-            );
-            None
-        }
-    }
+    Some(base.join("icc"))
 }
 
 fn match_profile(
@@ -258,18 +341,20 @@ fn match_profile(
     connector: &str,
     edid: Option<&str>,
 ) -> Option<std::path::PathBuf> {
-    for stem in [key, connector].into_iter().chain(edid) {
-        if stem.contains('/') || stem.is_empty() {
-            continue;
-        }
-        for ext in ["icc", "icm"] {
-            let file = directory.join(format!("{stem}.{ext}"));
-            if file.is_file() {
-                return Some(file);
-            }
-        }
+    [key, connector]
+        .into_iter()
+        .chain(edid)
+        .find_map(|stem| find_stem(directory, stem))
+}
+
+fn find_stem(directory: &Path, stem: &str) -> Option<std::path::PathBuf> {
+    if stem.contains('/') || stem.is_empty() {
+        return None;
     }
-    None
+    ["icc", "icm"]
+        .into_iter()
+        .map(|ext| directory.join(format!("{stem}.{ext}")))
+        .find(|path| path.is_file())
 }
 
 #[derive(Debug, Clone)]
