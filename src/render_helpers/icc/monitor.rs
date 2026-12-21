@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{ensure, Result};
 use niri_config::output::IccIntent;
@@ -121,6 +121,8 @@ fn stamp(path: &Path) -> Option<Stamp> {
 #[derive(Default)]
 struct Resolver {
     last: Option<Option<Stamp>>,
+    assigned: Option<Assignment>,
+    checked: Option<Instant>,
 }
 
 impl Resolver {
@@ -164,8 +166,71 @@ impl Resolver {
         {
             return Some(path);
         }
-        super::find_stem(&directory?, edid?)
+        let edid = edid?;
+        if self
+            .checked
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(15))
+        {
+            self.checked = Some(Instant::now());
+            self.assigned = colord_profile(edid.strip_prefix("edid-")?);
+        }
+        match &self.assigned {
+            #[cfg(feature = "dbus")]
+            Some(Assignment::Inhibited) => None,
+            #[cfg(feature = "dbus")]
+            Some(Assignment::File(path)) if path.is_file() => Some(path.clone()),
+            _ => super::find_stem(&directory?, edid),
+        }
     }
+}
+
+enum Assignment {
+    #[cfg(feature = "dbus")]
+    File(PathBuf),
+    #[cfg(feature = "dbus")]
+    Inhibited,
+}
+
+#[cfg(feature = "dbus")]
+fn colord_profile(digest: &str) -> Option<Assignment> {
+    use zbus::blocking::connection::Builder;
+    use zbus::blocking::Proxy;
+    use zbus::zvariant::OwnedObjectPath;
+    const SERVICE: &str = "org.freedesktop.ColorManager";
+    let bus = Builder::system()
+        .ok()?
+        .method_timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let manager = Proxy::new(&bus, SERVICE, "/org/freedesktop/ColorManager", SERVICE).ok()?;
+    let device: OwnedObjectPath = manager
+        .call("FindDeviceByProperty", &("OutputEdidMd5", digest))
+        .ok()?;
+    let device = Proxy::new(&bus, SERVICE, device, "org.freedesktop.ColorManager.Device").ok()?;
+    if !device.get_property::<bool>("Enabled").ok()?
+        || device
+            .get_property::<Vec<String>>("ProfilingInhibitors")
+            .is_ok_and(|names| !names.is_empty())
+    {
+        // Do not immediately re-enable calibration through the EDID fallback.
+        return Some(Assignment::Inhibited);
+    }
+    // Profiles can include disabled assignments. Ask for the active default.
+    let assigned: OwnedObjectPath = device.call("GetProfileForQualifiers", &(vec!["*"],)).ok()?;
+    let profile = Proxy::new(
+        &bus,
+        SERVICE,
+        assigned,
+        "org.freedesktop.ColorManager.Profile",
+    )
+    .ok()?;
+    let path = PathBuf::from(profile.get_property::<String>("Filename").ok()?);
+    path.is_absolute().then_some(Assignment::File(path))
+}
+
+#[cfg(not(feature = "dbus"))]
+fn colord_profile(_: &str) -> Option<Assignment> {
+    None
 }
 
 #[test]

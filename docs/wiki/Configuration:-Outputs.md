@@ -413,11 +413,14 @@ For automatic SDR matching, set `icc-profile "auto"`. Biri checks these in order
 
 1. `Make Model Serial.icc` under `$XDG_DATA_HOME/icc` (normally `~/.local/share/icc`).
 2. The connector name in the same directory, for example `DP-1.icc`.
-3. `edid-<hash>.icc` in the same directory, where the hash is the lowercase
+3. The active colord assignment for a device matching the full EDID checksum.
+   Builds with D-Bus support check the system service every 15 seconds.
+4. `edid-<hash>.icc` in the same directory, where the hash is the lowercase
    MD5 checksum of the complete EDID including extension blocks.
 
 Filename matching is case sensitive. Biri tries `.icm` after `.icc` for each
-name. With no match the output uses uncalibrated sRGB.
+name. A disabled colord device or a profiling inhibitor suppresses the EDID
+filename fallback. With no match the output uses uncalibrated sRGB.
 
 ### `linear-compositing`
 
@@ -442,7 +445,11 @@ Rec.2020, sRGB or custom primaries. Untagged surfaces, including untagged
 XWayland windows, use sRGB. Restart after enabling the first or removing the
 last color-managed output to change protocol availability.
 
-Screenshots and screencasts use SDR sRGB. They apply source conversions and
+When Biri starts its own on-demand XWayland server with color management
+enabled, it advertises sRGB through the root `_ICC_PROFILE` property if unset.
+This avoids applying the physical monitor conversion twice.
+
+By default screenshots and screencasts use SDR sRGB. They apply source conversions and
 tone map HDR highlights without embedding the monitor calibration. Managed
 captures blend in linear light and retain window transparency. Global shaders
 sampling the composited desktop on a managed output receive linear Rec.2020
@@ -501,7 +508,12 @@ Compression is off by default and skipped if the peak is unknown or at
 or below reference white. It starts at 75% of peak or reference white,
 whichever is higher. Avoid enabling this if the display already maps highlights.
 
-Screenshots and screencasts convert HDR content to SDR.
+By default screenshots and screencasts convert HDR content to SDR.
+The optional `screenshots` flag saves whole-output screenshots in HDR mode
+as 16-bit RGB PNGs with 10-bit BT.2020 PQ samples and a `cICP` chunk.
+These omit display calibration. Use an HDR-aware viewer.
+If PQ capture fails, Biri retries in SDR. Window and selection captures and
+screencasts continue to use SDR.
 
 ```kdl
 // Enable HDR on the internal display.

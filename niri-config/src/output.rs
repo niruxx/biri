@@ -180,6 +180,8 @@ pub struct Hdr {
     /// When HDR engages on this output.
     #[knuffel(property, str, default)]
     pub mode: HdrMode,
+    #[knuffel(child)]
+    pub screenshots: bool,
     /// Luminance, in cd/m² (nits), that SDR white (the value 1.0) is mapped to while the output is
     /// in HDR mode. Defaults to 203 cd/m² (the BT.2408 reference white) when unset.
     #[knuffel(child, unwrap(argument))]

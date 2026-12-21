@@ -85,6 +85,35 @@ pub(super) fn render_sdr(
     size: Size<i32, Physical>,
     draw: impl FnOnce(&mut GlesRenderer, &mut GlesTarget) -> anyhow::Result<SyncPoint>,
 ) -> anyhow::Result<SyncPoint> {
+    render_capture(renderer, target, size, false, draw)
+}
+
+pub(crate) fn render_pq(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+    draw: impl FnOnce(&mut GlesRenderer, &mut GlesTarget) -> anyhow::Result<SyncPoint>,
+) -> anyhow::Result<Vec<u8>> {
+    use smithay::backend::allocator::Fourcc;
+    use smithay::backend::renderer::{Bind, ExportMem};
+    let format = Fourcc::Abgr2101010;
+    let mut texture = super::create_texture(renderer, size, format)?;
+    let mut target = renderer.bind(&mut texture)?;
+    let _sync = render_capture(renderer, &mut target, size, true, draw)?;
+    let mapping = super::copy_framebuffer(renderer, &target, format)?;
+    anyhow::ensure!(
+        mapping.format() == Some(format),
+        "unexpected PQ readback format"
+    );
+    Ok(renderer.map_texture(&mapping)?.to_vec())
+}
+
+fn render_capture(
+    renderer: &mut GlesRenderer,
+    target: &mut GlesTarget,
+    size: Size<i32, Physical>,
+    pq: bool,
+    draw: impl FnOnce(&mut GlesRenderer, &mut GlesTarget) -> anyhow::Result<SyncPoint>,
+) -> anyhow::Result<SyncPoint> {
     use smithay::backend::allocator::Fourcc;
     use smithay::backend::renderer::gles::Uniform;
     use smithay::backend::renderer::{Bind, Color32F, Frame, Offscreen, Renderer};
@@ -93,11 +122,23 @@ pub(super) fn render_sdr(
     use super::blend::{begin_linear_capture, set_sdr_capture_blend, FrameBlendState};
     use super::shaders::Shaders;
 
+    fn fallback(
+        pq: bool,
+        renderer: &mut GlesRenderer,
+        target: &mut GlesTarget,
+        draw: impl FnOnce(&mut GlesRenderer, &mut GlesTarget) -> anyhow::Result<SyncPoint>,
+    ) -> anyhow::Result<SyncPoint> {
+        anyhow::ensure!(
+            !pq,
+            "HDR capture requires FP16 rendering and color conversion"
+        );
+        draw(renderer, target)
+    }
     let Some(reference) = FrameBlendState::capture_reference(renderer) else {
-        return draw(renderer, target);
+        return fallback(pq, renderer, target, draw);
     };
     let Some(program) = Shaders::get(renderer).texture_hdr.clone() else {
-        return draw(renderer, target);
+        return fallback(pq, renderer, target, draw);
     };
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
     let cached = CaptureScratch::get(renderer).0.take();
@@ -105,13 +146,17 @@ pub(super) fn render_sdr(
         Some(tex) => tex,
         None => match renderer.create_buffer(Fourcc::Abgr16161616f, buffer_size) {
             Ok(tex) => tex,
-            Err(_) => return draw(renderer, target),
+            Err(_) => return fallback(pq, renderer, target, draw),
         },
     };
     let Ok(mut fb) = renderer.bind(&mut scene) else {
-        return draw(renderer, target);
+        return fallback(pq, renderer, target, draw);
     };
-    begin_linear_capture(renderer, reference);
+    if pq {
+        super::blend::set_frame_blend(renderer, Some(reference), true);
+    } else {
+        begin_linear_capture(renderer, reference);
+    }
     let result = draw(renderer, &mut fb);
     drop(fb);
     set_sdr_capture_blend(renderer, Some(reference));
@@ -131,7 +176,8 @@ pub(super) fn render_sdr(
         Some(&program),
         &[
             Uniform::new("niri_hdr_pq", 0f32),
-            Uniform::new("niri_linear", 8f32),
+            Uniform::new("niri_linear", if pq { 9f32 } else { 8f32 }),
+            Uniform::new("niri_ref_lum_scale", (reference / 10000.) as f32),
             Uniform::new("niri_icc", 0f32),
             Uniform::new("icc_lut", 1i32),
         ],
