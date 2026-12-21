@@ -1299,6 +1299,12 @@ mod tests {
     }
 
     #[test]
+    fn hdr_screenshots() {
+        let config = do_parse(r#"output "DP-1" { hdr mode="on" { screenshots; }; }"#);
+        assert!(config.outputs.0[0].hdr.as_ref().unwrap().screenshots);
+    }
+
+    #[test]
     fn parse() {
         let parsed = do_parse(
             r##"

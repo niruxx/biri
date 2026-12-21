@@ -174,11 +174,11 @@ pub struct Vrr {
 /// only acted upon for outputs whose driver exposes the corresponding DRM connector properties.
 #[derive(knuffel::Decode, Debug, Clone, PartialEq, Default)]
 pub struct Hdr {
-    #[knuffel(child)]
-    pub screenshots: bool,
     /// When HDR engages on this output.
     #[knuffel(property, str, default)]
     pub mode: HdrMode,
+    #[knuffel(child)]
+    pub screenshots: bool,
     /// Luminance, in cd/m² (nits), that SDR white (the value 1.0) is mapped to while the output is
     /// in HDR mode. Defaults to 203 cd/m² (the BT.2408 reference white) when unset.
     #[knuffel(child, unwrap(argument))]
