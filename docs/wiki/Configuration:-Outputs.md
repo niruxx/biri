@@ -396,7 +396,7 @@ On the TTY backend, Biri converts the composited desktop to the monitor's
 device values using Little CMS. The output setting `icc-intent` accepts
 `"relative-colorimetric"` (default), `"absolute-colorimetric"`, `"perceptual"`
 or `"saturation"`. The result depends on the tables supplied by the profile.
-Biri applies
+The same intent applies to SDR and HDR calibration. Biri applies
 embedded video card calibration curves (`vcgt`) after conversion. Avoid loading
 the same calibration with a separate gamma utility. The cursor is composited
 in software and direct scanout is disabled while calibration is active.
@@ -477,6 +477,22 @@ The optional `mode` property controls when the output is in HDR:
 The optional `reference-luminance` child (in cd/m²) is the luminance that SDR white (full white in
 an SDR application) is displayed at while the output is in HDR. Defaults to 203 (the BT.2408
 reference); raise it if the SDR desktop looks too dim next to HDR content.
+
+For optional calibration, use a separate RGB display profile measured in
+HDR mode. The nested `icc-profile` requires an explicit path to a full-range
+PQ profile with a `cICP` tag. SDR profiles and automatic matching are
+unsuitable here. HDR calibration requires FP16.
+
+```kdl
+output "DP-1" {
+    icc-profile "auto"
+    icc-intent "relative-colorimetric"
+    hdr mode="on" {
+        reference-luminance 203
+        icc-profile "~/profiles/panel-pq.icc"
+    }
+}
+```
 
 Screenshots and screencasts convert HDR content to SDR.
 

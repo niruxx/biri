@@ -184,6 +184,9 @@ pub struct Hdr {
     /// in HDR mode. Defaults to 203 cd/m² (the BT.2408 reference white) when unset.
     #[knuffel(child, unwrap(argument))]
     pub reference_luminance: Option<FloatOrInt<1, 10000>>,
+    /// Optional RGB display profile measured in full-range PQ mode.
+    #[knuffel(child, unwrap(argument))]
+    pub icc_profile: Option<String>,
 }
 
 /// When HDR engages on an `hdr`-enabled output.

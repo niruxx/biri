@@ -13,7 +13,11 @@ void main() {
     if (output_mode == 0.0) c = icc_lookup(c);
     else if (output_mode == 1.0) c = niri_sdr(c);
     else if (output_mode == 2.0) c = icc_lookup(pow(max(c,0.0),vec3(1.0/2.2)));
-    else c = niri_pq_inv_eotf(c * reference_scale());
+    else {
+        float white = reference_scale();
+        c = niri_pq_inv_eotf(c * white);
+        if (output_mode == 4.0) c = icc_lookup(c);
+    }
     // Stable interleaved gradient noise, one output code value peak-to-peak.
     float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
     gl_FragColor = vec4(c + (noise - 0.5)/levels,1.0);

@@ -1304,10 +1304,15 @@ mod tests {
             r#"output "DP-1" {
             icc-profile "auto"
             icc-intent "perceptual"
+            hdr mode="on" {
+                icc-profile "/tmp/pq.icc"
+            }
         }"#,
         );
         let output = &config.outputs.0[0];
         assert_eq!(output.icc_intent, crate::output::IccIntent::Perceptual);
+        let hdr = output.hdr.as_ref().unwrap();
+        assert_eq!(hdr.icc_profile.as_deref(), Some("/tmp/pq.icc"));
         assert!(Config::parse_mem(r#"output "DP-1" { icc-intent "invalid"; }"#).is_err());
     }
 
@@ -1858,6 +1863,7 @@ mod tests {
                                         203.0,
                                     ),
                                 ),
+                                icc_profile: None,
                             },
                         ),
                         icc_profile: None,

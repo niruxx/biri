@@ -73,7 +73,13 @@ fn output_lut(data: &[u8], wide: bool, hdr: bool, intent: IccIntent) -> Result<V
         IccIntent::Saturation => Intent::Saturation,
     };
     let signal = display.read_tag(TagSignature::CicpTag);
-    ensure!(!hdr, "HDR calibration is unavailable");
+    if hdr {
+        ensure!(
+            matches!(signal, Tag::VideoSignal(s) if s.TransferCharacteristics == 16 && s.MatrixCoefficients == 0 && s.VideoFullRangeFlag == 1),
+            "HDR calibration requires a full-range RGB PQ profile with a cICP tag"
+        );
+        return hdr_lut(&display, intent);
+    }
     ensure!(
         !matches!(signal,Tag::VideoSignal(s) if matches!(s.TransferCharacteristics,16|18)),
         "PQ and HLG profiles cannot calibrate SDR"
@@ -119,6 +125,39 @@ fn lattice() -> impl Iterator<Item = [usize; 3]> {
     (0..N * N * N).map(|i| [i % N, i / (N * N), i / N % N])
 }
 
+// Sample the display transform on a PQ lattice. Going through a 16-bit
+// linear PCS here would discard much of the shadow detail below 1 nit.
+fn hdr_lut(display: &Profile, intent: Intent) -> Result<Vec<u8>> {
+    let linear = rec2020_profile(&lcms2::ToneCurve::new(1.))?;
+    let transform = CmsTransform::<[f32; 3], [f32; 3]>::new_flags(
+        &linear,
+        PixelFormat::RGB_FLT,
+        display,
+        PixelFormat::RGB_FLT,
+        intent,
+        lcms2::Flags::NO_OPTIMIZE,
+    )?;
+    // Each channel only has N possible inputs across the whole cube.
+    let levels: [f32; N] = std::array::from_fn(|c| {
+        let p = (c as f64 / (N - 1) as f64).powf(32. / 2523.);
+        ((p - 3424. / 4096.).max(0.) / (2413. / 128. - 2392. / 128. * p)).powf(16384. / 2610.)
+            as f32
+    });
+    let mut pixels = lattice()
+        .map(|rgb| rgb.map(|c| levels[c]))
+        .collect::<Vec<_>>();
+    transform.transform_in_place(&mut pixels);
+    ensure!(
+        pixels.iter().flatten().all(|v| v.is_finite()),
+        "non-finite HDR transform"
+    );
+    let encoded = pixels
+        .into_iter()
+        .map(|rgb| rgb.map(|v| (v.clamp(0., 1.) * 65535.).round() as u16))
+        .collect();
+    Ok(pack_lut(display, encoded))
+}
+
 fn pack_lut(display: &Profile, mut pixels: Vec<[u16; 3]>) -> Vec<u8> {
     if let Tag::VcgtCurves(curves) = display.read_tag(TagSignature::VcgtTag) {
         for pixel in &mut pixels {
@@ -148,6 +187,7 @@ pub struct OutputProfile {
     monitor: Option<Monitor>,
     event_loop: Option<LoopHandle<'static, crate::niri::State>>,
     intent: IccIntent,
+    hdr_path: Option<String>,
     edid_stem: Option<String>,
 }
 
@@ -173,6 +213,8 @@ impl OutputProfile {
     ) {
         self.event_loop.get_or_insert_with(|| event_loop.clone());
         self.intent = config.map(|o| o.icc_intent).unwrap_or_default();
+        let hdr = config.and_then(|o| o.hdr.as_ref());
+        self.hdr_path = hdr.and_then(|h| h.icc_profile.clone());
     }
 
     fn refresh(
@@ -184,7 +226,11 @@ impl OutputProfile {
         hdr: bool,
         wide: bool,
     ) {
-        let path = if hdr { None } else { path };
+        let path = if hdr {
+            self.hdr_path.clone().filter(|path| wide && path != "auto")
+        } else {
+            path
+        };
         let request = path.map(|path| Request {
             path,
             hdr,
@@ -418,7 +464,11 @@ impl RenderElement<GlesRenderer> for IccElement {
         let mode = if self.scene.is_none() {
             0f32
         } else if self.hdr {
-            3.
+            if self.lut.is_some() {
+                4.
+            } else {
+                3.
+            }
         } else if self.lut.is_some() {
             2.
         } else {
@@ -638,6 +688,27 @@ mod tests {
         let midpoint = N * N * N / 2 * 4;
         assert!(display_lut(&data, false).unwrap()[midpoint].abs_diff(64) <= 1);
         assert!(source_lut(&data).unwrap()[midpoint].abs_diff(127) <= 2);
+    }
+
+    #[test]
+    fn pq_profile_is_separate_from_sdr() {
+        let mut profile = rec2020_profile(&lcms2::ToneCurve::new(1.)).unwrap();
+        let intent = IccIntent::default();
+        assert!(output_lut(&profile.icc().unwrap(), true, true, intent).is_err());
+        profile.set_version(4.4);
+        let signal = lcms2::VideoSignalType {
+            ColourPrimaries: 9,
+            TransferCharacteristics: 16,
+            MatrixCoefficients: 0,
+            VideoFullRangeFlag: 1,
+        };
+        assert!(profile.write_tag(TagSignature::CicpTag, Tag::VideoSignal(&signal)));
+        let data = profile.icc().unwrap();
+        assert!(output_lut(&data, true, false, intent).is_err());
+        let lut = output_lut(&data, true, true, intent).unwrap();
+        // PQ code 0.75 represents about 983 nits on a 10000 nit linear scale.
+        let index = (N * N + N + 1) * ((N - 1) * 3 / 4) * 4;
+        assert!(lut[index].abs_diff(25) <= 1);
     }
 
     #[test]
