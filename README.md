@@ -5,7 +5,7 @@
 <p align="center">
     <a href="https://matrix.to/#/#niri:matrix.org"><img alt="Matrix" src="https://img.shields.io/badge/matrix-%23niri-blue?logo=matrix"></a>
     <a href="https://github.com/niri-wm/niri/blob/main/LICENSE"><img alt="GitHub License" src="https://img.shields.io/github/license/niri-wm/niri"></a>
-    <a href="https://github.com/niri-wm/niri/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/niri-wm/niri?logo=github"></a>
+    <a href="https://github.com/niruxx/biri/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/niruxx/biri?include_prereleases?logo=github"></a>
 </p>
 
 <p align="center">
@@ -22,26 +22,13 @@
 >
 > Everything documented for upstream niri still applies. Bugs you hit here should be reported to this fork, not to upstream niri.
 
-Use `main` for biri builds and pull requests.
+## Releases
 
-https://github.com/user-attachments/assets/a5e2b72b-a5a3-4aab-a83d-51973a75f6cc
+[Download the ICC and HDR preview](https://github.com/niruxx/biri/releases/tag/icc-hdr-2026.12.21-rc1) for Arch Linux, Debian 13 or Fedora 44 on x86-64.
 
-## Native package downloads
+This fork tests per-monitor ICC calibration, live profile updates, colord integration, HDR tone mapping and PQ screenshots. We hope to contribute these changes to [main Biri](https://github.com/barrulus/biri) after testing and review. See the [changelog](./CHANGELOG.md) for details and limitations.
 
-[Latest development build](https://github.com/barrulus/biri/releases/tag/development)
-provides x86-64 packages built and installation-tested in CI:
-
-| Distribution | Download |
-| --- | --- |
-| Debian 13 | [DEB](https://github.com/barrulus/biri/releases/download/development/biri-debian13-amd64.deb) |
-| Arch Linux | [Arch package](https://github.com/barrulus/biri/releases/download/development/biri-arch-x86_64.pkg.tar.zst) |
-| Fedora 44 | [Fedora RPM](https://github.com/barrulus/biri/releases/download/development/biri-fedora44-x86_64.rpm) |
-| openSUSE Tumbleweed | [Tumbleweed RPM](https://github.com/barrulus/biri/releases/download/development/biri-tumbleweed-x86_64.rpm) |
-
-These are unsigned development snapshots that replace upstream niri and retain
-its commands and configuration paths. See [installation and build details](./packaging/README.md),
-[checksums](https://github.com/barrulus/biri/releases/download/development/SHA256SUMS),
-and [source with vendored dependencies](https://github.com/barrulus/biri/releases/download/development/biri-source.tar.gz).
+These unsigned preview packages replace niri. Back up your configuration before installing. Download `SHA256SUMS` alongside your package and run `sha256sum --check --ignore-missing SHA256SUMS` in the download directory.
 
 ## Nix binary cache
 
