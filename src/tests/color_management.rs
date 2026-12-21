@@ -581,3 +581,62 @@ fn auto_hdr_reports_presented_signal_while_modeset_is_pending_or_rejected() {
         .presented_hdr = Some(false);
     assert!(!f.niri().output_blend_description(&output).is_hdr());
 }
+
+#[test]
+fn subsurface_receives_color_feedback_when_moving_to_sdr() {
+    use crate::layout::ActivateWindow;
+
+    let mut f = fixture_with_hdr_mode(niri_config::output::HdrMode::Auto);
+    f.add_output(2, (1920, 1080));
+    f.niri_focus_output(1);
+    let id = f.add_client();
+    let surface = fullscreen_window(&mut f, id);
+    let child = f.client(id).create_committed_subsurface(&surface);
+    f.client(id).probe_surface_preferred(&child);
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.info_tf, Some(TransferFunction::St2084Pq));
+    f.client(id).state.preferred_changed.clear();
+
+    let sdr = f.niri_output(2);
+    f.niri()
+        .layout
+        .move_to_output(None, &sdr, None, ActivateWindow::Yes);
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.preferred_changed.len(), 1);
+    f.client(id).requery_preferred();
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.info_tf, Some(TransferFunction::Srgb));
+    assert_eq!(f.client(id).state.preferred_changed.len(), 1);
+}
+
+#[test]
+fn changing_hdr_reference_white_updates_only_the_configured_output() {
+    let mut f = fixture_with_hdr_mode_on();
+    f.add_output(2, (1920, 1080));
+    f.niri_focus_output(1);
+    let hdr = f.niri_output(1);
+    let sdr = f.niri_output(2);
+    let id = f.add_client();
+    let surface = fullscreen_window(&mut f, id);
+    f.client(id).probe_surface_preferred(&surface);
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.info_luminances, Some((100, 800, 203)));
+    f.client(id).state.preferred_changed.clear();
+
+    let mut config = Config::default();
+    config.outputs = f.niri().config.borrow().outputs.clone();
+    config.outputs.0[0]
+        .hdr
+        .as_mut()
+        .unwrap()
+        .reference_luminance = Some(niri_config::FloatOrInt(250.));
+    f.niri_state().reload_config(Ok(config));
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.preferred_changed.len(), 1);
+    f.client(id).requery_preferred();
+    f.double_roundtrip(id);
+    assert_eq!(f.client(id).state.info_luminances, Some((100, 800, 250)));
+    assert_eq!(f.niri().output_capture_reference_luminance(&hdr), 250.);
+    assert_eq!(f.niri().output_capture_reference_luminance(&sdr), 203.);
+    assert!(!f.niri().output_blend_description(&sdr).is_hdr());
+}
