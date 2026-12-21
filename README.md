@@ -5,12 +5,20 @@
 <p align="center">
     <a href="https://matrix.to/#/#niri:matrix.org"><img alt="Matrix" src="https://img.shields.io/badge/matrix-%23niri-blue?logo=matrix"></a>
     <a href="https://github.com/niri-wm/niri/blob/main/LICENSE"><img alt="GitHub License" src="https://img.shields.io/github/license/niri-wm/niri"></a>
-    <a href="https://github.com/niri-wm/niri/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/niri-wm/niri?logo=github"></a>
+    <a href="https://github.com/niruxx/biri/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/niruxx/biri?include_prereleases?logo=github"></a>
 </p>
 
 <p align="center">
     <a href="https://niri-wm.github.io/niri/Getting-Started.html">Getting Started</a> | <a href="https://niri-wm.github.io/niri/Configuration%3A-Introduction.html">Configuration</a> | <a href="https://github.com/niri-wm/niri/discussions/325">Setup&nbsp;Showcase</a>
 </p>
+
+## Releases
+
+[Download the ICC and HDR preview for Arch Linux, Debian 13 and Fedora 44](https://github.com/niruxx/biri/releases/tag/icc-hdr-2026.12.21-rc1) · [Changelog](https://github.com/niruxx/biri/blob/icc-hdr-2026.12.21-rc1/CHANGELOG.md)
+
+This fork tests per-monitor ICC calibration, automatic colord profile selection, HDR tone mapping and PQ screenshots. We hope to contribute these changes to [the main Biri project](https://github.com/barrulus/biri) after testing and review.
+
+The preview is built from the [release branch](https://github.com/niruxx/biri/tree/release/icc-hdr-2026.12.21). Its unsigned x86-64 packages replace niri and keep your existing configuration paths. See the release notes for installation instructions, checksums and known limitations.
 
 <img width="1280" height="720" alt="niri with a few windows open" src="https://github.com/user-attachments/assets/dea5909e-1859-4aaa-9d88-d37f9663e00b" />
 
@@ -26,9 +34,9 @@ Use `main` for biri builds and pull requests.
 
 https://github.com/user-attachments/assets/a5e2b72b-a5a3-4aab-a83d-51973a75f6cc
 
-## Native package downloads
+## Upstream Biri development packages
 
-[Latest development build](https://github.com/barrulus/biri/releases/tag/development)
+[Latest upstream development build](https://github.com/barrulus/biri/releases/tag/development)
 provides x86-64 packages built and installation-tested in CI:
 
 | Distribution | Download |
