@@ -436,6 +436,10 @@ Rec.2020, sRGB or custom primaries. Untagged surfaces, including untagged
 XWayland windows, use sRGB. Restart after enabling the first or removing the
 last color-managed output to change protocol availability.
 
+When Biri starts its own on-demand XWayland server with color management
+enabled, it advertises sRGB through the root `_ICC_PROFILE` property if unset.
+This avoids applying the physical monitor conversion twice.
+
 Screenshots and screencasts use SDR sRGB. They apply source conversions and
 tone map HDR highlights without embedding the monitor calibration. Managed
 captures blend in linear light and retain window transparency. Global shaders
