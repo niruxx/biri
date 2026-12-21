@@ -413,11 +413,14 @@ For automatic SDR matching, set `icc-profile "auto"`. Biri checks these in order
 
 1. `Make Model Serial.icc` under `$XDG_DATA_HOME/icc` (normally `~/.local/share/icc`).
 2. The connector name in the same directory, for example `DP-1.icc`.
-3. `edid-<hash>.icc` in the same directory, where the hash is the lowercase
+3. The active colord assignment for a device matching the full EDID checksum.
+   Builds with D-Bus support check the system service every 15 seconds.
+4. `edid-<hash>.icc` in the same directory, where the hash is the lowercase
    MD5 checksum of the complete EDID including extension blocks.
 
 Filename matching is case sensitive. Biri tries `.icm` after `.icc` for each
-name. With no match the output uses uncalibrated sRGB.
+name. A disabled colord device or a profiling inhibitor suppresses the EDID
+filename fallback. With no match the output uses uncalibrated sRGB.
 
 ### `linear-compositing`
 
