@@ -416,8 +416,7 @@ pub(super) fn snapshot(
     let mut frame = renderer.render(&mut fb, area.size, Transform::Normal)?;
     frame.clear(Color32F::TRANSPARENT, &[area])?;
     content.bind_icc(&mut frame)?;
-    let mut uniforms = FrameBlendState::uniforms_for_content(&frame, content.clone()).to_vec();
-    uniforms.extend(content.icc_uniforms());
+    let uniforms: Vec<_> = FrameBlendState::texture_uniforms(&frame, &content).collect();
     let result = frame.render_texture_from_to(
         texture,
         Rectangle::from_size(size.to_f64()),
@@ -735,6 +734,26 @@ fn egl_icc_gpu_lookup() {
 
 #[test]
 fn egl_fp16_scene_resolve() {
+    check_fp16_scene(None, Vec::new());
+}
+
+#[test]
+#[ignore = "set BIRI_TEST_ICC_PROFILES or BIRI_TEST_EDID to exercise real monitor profiles"]
+fn egl_monitor_profiles() {
+    let edid = std::env::var_os("BIRI_TEST_EDID").map(|file| std::fs::read(file).unwrap());
+    let extra = std::env::var_os("BIRI_TEST_ICC_PROFILES").unwrap_or_default();
+    let profiles: Vec<_> = std::env::split_paths(&extra)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    assert!(
+        edid.is_some() || !profiles.is_empty(),
+        "provide a monitor profile or EDID"
+    );
+    check_fp16_scene(edid.as_deref(), profiles);
+}
+
+#[cfg(test)]
+fn check_fp16_scene(edid: Option<&[u8]>, profiles: Vec<std::path::PathBuf>) {
     use smithay::backend::egl::native::EGLSurfacelessDisplay;
     use smithay::backend::egl::{EGLContext, EGLDisplay};
     use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Renderer};
@@ -799,10 +818,9 @@ fn egl_fp16_scene_resolve() {
         ..mode
     };
     output.change_current_state(Some(large), None, None, None);
-    let edid = std::env::var_os("BIRI_TEST_EDID").map(|file| std::fs::read(file).unwrap());
     let mut calibration = OutputProfile {
         failed_size: Some((32, 16).into()),
-        ..OutputProfile::from_edid(edid.as_deref())
+        ..OutputProfile::from_edid(edid)
     };
     let fallback = calibration
         .element(
@@ -832,12 +850,9 @@ fn egl_fp16_scene_resolve() {
     ];
 
     // Compare the entire GPU pipeline to a direct sRGB -> display transform.
-    // Optionally exercise real monitor profiles without checking them into git.
-    let extra = std::env::var_os("BIRI_TEST_ICC_PROFILES").unwrap_or_default();
-    let paths = std::iter::once(dir.path().join("display.icc"))
-        .chain(std::env::split_paths(&extra).filter(|p| !p.as_os_str().is_empty()));
+    let paths = std::iter::once(dir.path().join("display.icc")).chain(profiles);
     // With BIRI_TEST_EDID, also resolve a colord profile in XDG_DATA_HOME/icc.
-    let auto = edid.as_ref().map(|_| {
+    let auto = edid.map(|_| {
         let stem = calibration.edid_stem.as_deref().unwrap();
         let file = auto_profile("DP-1", "DP-1", Some(stem)).unwrap();
         assert_eq!(Path::new(&file).file_stem().unwrap(), stem);
