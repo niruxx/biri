@@ -5,6 +5,48 @@ use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::Texture as _;
 use smithay::utils::{Physical, Rectangle, Size};
 
+/// Shader coordinates follow the logical output orientation. GL blits
+/// operate in native framebuffer coordinates and cannot transpose axes.
+pub(super) fn capture_shader_region(
+    frame: &mut GlesFrame<'_, '_>,
+    dst: Rectangle<i32, Physical>,
+    into: &mut GlesTexture,
+) -> Result<(), GlesError> {
+    use smithay::backend::renderer::{Bind, Frame, FrameContext, Offscreen, Renderer};
+    use smithay::utils::Transform;
+    let transform = frame.transformation();
+    if transform == Transform::Normal {
+        return capture_framebuffer_region(frame, dst, into);
+    }
+    let native = transform.transform_rect_in(dst, &frame.output_size());
+    let size = native.size.to_logical(1).to_buffer(1, Transform::Normal);
+    let source: GlesTexture = frame.renderer().as_mut().create_buffer(
+        into.format().ok_or(GlesError::FramebufferBindingError)?,
+        size,
+    )?;
+    capture_framebuffer_region(frame, native, &source)?;
+    let mut guard = frame.renderer();
+    let renderer = guard.as_mut();
+    let mut target = renderer.bind(into)?;
+    let mut pass = renderer.render(&mut target, dst.size, Transform::Normal)?;
+    // The source is already in the scene's working space.
+    pass.clear_tex_program_override();
+    let area = Rectangle::from_size(dst.size);
+    pass.render_texture_from_to(
+        &source,
+        Rectangle::from_size(size.to_f64()),
+        area,
+        &[area],
+        &[area],
+        transform.invert(),
+        1.,
+        None,
+        &[],
+    )?;
+    let _sync = pass.finish()?;
+    Ok(())
+}
+
 /// Blit the `dst` region of the frame's current DRAW framebuffer into `into`.
 ///
 /// Binds a temporary FBO with `into` as `COLOR_ATTACHMENT0`, disables the scissor test,

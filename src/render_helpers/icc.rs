@@ -694,7 +694,16 @@ fn egl_icc_gpu_lookup() {
         }
     }
 
-    for transform in [Transform::Normal, Transform::_90] {
+    for transform in [
+        Transform::Normal,
+        Transform::_90,
+        Transform::_180,
+        Transform::_270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ] {
         let size = (32, 16).into();
         let mut target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size).unwrap();
         let mut tracker = OutputDamageTracker::new((32, 16), 1., transform);
@@ -858,6 +867,17 @@ fn check_fp16_scene(edid: Option<&[u8]>, profiles: Vec<std::path::PathBuf>) {
         assert_eq!(Path::new(&file).file_stem().unwrap(), stem);
         std::path::PathBuf::from(file)
     });
+    let lab = Profile::new_lab4_context(
+        lcms2::GlobalContext::default(),
+        &lcms2::CIExyY {
+            x: 0.3457,
+            y: 0.3585,
+            Y: 1.,
+        },
+    )
+    .unwrap();
+    let mut to_lab = std::collections::HashMap::new();
+    let mut max_delta = 0f64;
     for file in paths.chain(auto.iter().cloned()) {
         let config = if auto.as_ref() == Some(&file) {
             "auto"
@@ -874,6 +894,19 @@ fn check_fp16_scene(edid: Option<&[u8]>, profiles: Vec<std::path::PathBuf>) {
             Intent::RelativeColorimetric,
         )
         .unwrap();
+        // A vcgt is downstream of the profile, so those values cannot
+        // be converted back to Lab without first undoing calibration.
+        if !matches!(display.read_tag(TagSignature::VcgtTag), Tag::VcgtCurves(_)) {
+            if let Ok(transform) = CmsTransform::<[u8; 3], [f64; 3]>::new(
+                &display,
+                PixelFormat::RGB_8,
+                &lab,
+                PixelFormat::Lab_DBL,
+                Intent::RelativeColorimetric,
+            ) {
+                to_lab.insert(config.to_owned(), transform);
+            }
+        }
         for rgb in [[204u8, 128, 89], [64, 160, 192]] {
             let mut pixel = [rgb.map(|v| u16::from(v) * 257)];
             reference.transform_in_place(&mut pixel);
@@ -904,7 +937,16 @@ fn check_fp16_scene(edid: Option<&[u8]>, profiles: Vec<std::path::PathBuf>) {
         .program(ProgramType::Scoped(key, 0))
         .is_some());
     cases.push((None, true, Color32F::new(2., 2., 2., 1.), [192; 3]));
-    for transform in [Transform::Normal, Transform::_90] {
+    for transform in [
+        Transform::Normal,
+        Transform::_90,
+        Transform::_180,
+        Transform::_270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ] {
         output.change_current_state(Some(mode), Some(transform), None, None);
         for (config, hdr, color, expected) in cases.iter().cloned() {
             let area: Rectangle<i32, Physical> =
@@ -930,7 +972,11 @@ fn check_fp16_scene(edid: Option<&[u8]>, profiles: Vec<std::path::PathBuf>) {
             let mut frame = renderer.render(&mut fb, (16, 8).into(), transform).unwrap();
             frame.clear(Color32F::new(0., 0., 0., 1.), &[area]).unwrap();
             frame.draw_solid(area, &[area], color).unwrap();
+            let patch = Rectangle::from_size((3, 5).into());
             if hdr && config.is_none() {
+                frame
+                    .clear(Color32F::new(0., 0., 0., 1.), &[patch])
+                    .unwrap();
                 let shader = ScopedShaderElement::new(
                     Id::new(),
                     Rectangle::from_size(area.size.to_f64().to_logical(1.)),
@@ -971,13 +1017,50 @@ fn check_fp16_scene(edid: Option<&[u8]>, profiles: Vec<std::path::PathBuf>) {
                 .copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Abgr8888)
                 .unwrap();
             drop(fb);
-            for pixel in renderer.map_texture(&mapping).unwrap().as_chunks::<4>().0 {
+            for (i, pixel) in renderer
+                .map_texture(&mapping)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                let expected = if hdr
+                    && config.is_none()
+                    && transform
+                        .transform_rect_in(patch, &area.size)
+                        .contains(((i % 16) as i32, (i / 16) as i32))
+                {
+                    [0; 3]
+                } else {
+                    expected
+                };
+                if let Some(convert) = config.as_ref().and_then(|key| to_lab.get(key)) {
+                    use lcms2::CIELabExt as _;
+                    let mut samples = [[0.; 3]; 2];
+                    convert.transform_pixels(
+                        &[expected, pixel[..3].try_into().unwrap()],
+                        &mut samples,
+                    );
+                    let [a, b] = samples.map(|[l, a, b]| lcms2::CIELab { L: l, a, b });
+                    let delta = a.cie2000_delta_e(&b, 1., 1., 1.);
+                    assert!(delta.is_finite());
+                    max_delta = max_delta.max(delta);
+                }
                 assert!(
                     pixel[..3].iter().zip(expected).all(|(v,e)| v.abs_diff(e) <= 2),
                     "{transform:?} HDR={hdr} profile={config:?} expected {expected:?}, got {pixel:?}"
                 );
             }
         }
+    }
+
+    if !to_lab.is_empty() {
+        eprintln!(
+            "GPU vs Little CMS maximum CIEDE2000 across {} profiles: {max_delta:.3}",
+            to_lab.len()
+        );
+        assert!(max_delta < 2.);
     }
 
     // Disabling linear compositing also clears a failure at the same size.
