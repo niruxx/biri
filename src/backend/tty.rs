@@ -2292,7 +2292,7 @@ impl Tty {
 
         let is_virtual = VirtualOutputMarker::is_virtual(output);
         if is_virtual {
-            return self.render_virtual_output(niri, output, target_presentation_time);
+            return virtual_output::render(niri, output, target_presentation_time);
         }
 
         let Some(tty_state) = output.user_data().get::<TtyOutputState>() else {
@@ -2967,39 +2967,6 @@ impl Tty {
     }
 
     /// Render a virtual output (no actual rendering, just presentation feedback).
-    fn render_virtual_output(
-        &mut self,
-        niri: &mut Niri,
-        output: &Output,
-        target_presentation_time: Duration,
-    ) -> RenderResult {
-        use smithay::backend::renderer::element::RenderElementStates;
-        use smithay::wayland::presentation::Refresh;
-
-        let now = get_monotonic_time();
-
-        let states = RenderElementStates::default();
-        let mut presentation_feedbacks = niri.take_presentation_feedbacks(output, &states);
-        presentation_feedbacks.presented::<_, smithay::utils::Monotonic>(
-            now,
-            Refresh::Unknown,
-            0,
-            wp_presentation_feedback::Kind::empty(),
-        );
-
-        // Update the frame clock so animation timing works correctly.
-        let Some(output_state) = niri.output_state.get_mut(output) else {
-            error!("missing output state for output {}", output.name());
-            return RenderResult::Skipped;
-        };
-        output_state.frame_clock.presented(now);
-
-        // Use the estimated vblank timer to pace redraws, just like physical outputs.
-        niri.queue_estimated_vblank_timer(output.clone(), target_presentation_time);
-
-        RenderResult::Submitted
-    }
-
     pub fn create_virtual_output(
         &mut self,
         niri: &mut Niri,

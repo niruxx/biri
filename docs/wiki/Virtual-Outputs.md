@@ -242,3 +242,72 @@ shaders-in-capture true
 ```
 
 Capture omits shader effects by default. The Winit backend does not apply shader effects.
+
+## Measuring virtual frame pacing
+
+A 144 Hz mode advertises 144000 mHz. Its nominal period is 6.944 ms. Under continuous
+damage, niri coalesces redraw requests until the next software vblank. Late wakes skip
+whole periods while keeping the original phase. Idle outputs can sleep. The timestamp
+in presentation feedback is the monotonic time niri latched the frame for composition.
+Virtual outputs have no hardware scanout clock. GPU completion, encoding and client
+display happen independently.
+
+### Check the host timer
+
+From the source checkout, run the real event-loop probe with no physical monitors,
+Wayland clients or capture workload in the test compositor.
+
+```sh
+cargo test --lib virtual_output_pacing_probe -- --ignored --nocapture
+```
+
+It queues continuous damage at 2560×1440 for 300 intervals each at 60, 120, 144, 165
+and 240 Hz. It measures redraw completion times in the test process. The p99 error
+is the 99th percentile of the absolute difference between each interval and 1000/Hz
+in milliseconds. Repeat under host load to check scheduler sensitivity.
+
+### Check Flamenco Remote Play on the host
+
+1. Build with `cargo build --release`. Set the following environment variable in
+   the launch environment of the patched compositor. Save its stderr to a file or
+   use the session journal. Enabling it in a terminal after startup has no effect.
+
+   ```sh
+   export RUST_LOG='warn,niri::backend::virtual_output=trace,niri::protocols::screencopy=trace'
+   ```
+
+2. Use the existing virtual output or create one with
+   `niri msg create-virtual-output --name sunshine --width 2560 --height 1440 --refresh-rate 144`.
+   Check `niri msg outputs` for config overrides. CLI creation takes integer Hz.
+   A configured mode can supply fractional Hz. When omitted, refresh defaults to
+   60 Hz. Intervals of one second or longer also fall back to 60 Hz.
+3. Put nested Gamescope on that output. Match the nested refresh, game limiter,
+   Sunshine capture target and Moonlight stream FPS. Use continuous motion and
+   one capture client. Warm up before recording. Compare Gamescope alone, then
+   streaming, then streaming with physical outputs individually disabled. Keep
+   the virtual output enabled and the session active. Global monitor power-off
+   also powers down virtual outputs unless configured as isolated and skipped.
+4. Collect a steady 60-second window for each run. For a compositor whose stderr
+   goes to the user journal, run the following from the checkout.
+
+   ```sh
+   journalctl --user -b _COMM=niri --since '60 seconds ago' -o cat > pacing.log
+   python3 scripts/virtual-pacing.py sunshine 144 < pacing.log
+   ```
+
+   Substitute the actual output name and rate. Keep each log to one mode and one
+   session. Check for journal rate limiting. Disable tracing after measurement.
+
+Compare the median, p99, long gaps and skipped slots. The presentation trace counts
+compositor redraws, including repeated content. Sequence gaps include idle time.
+A steady compositor with irregular `screencopy ready` events points to capture
+requests, damage availability or rendering. Damage-free copy requests can run
+independently of redraws. The screencopy trace only covers wlr-screencopy.
+PipeWire and other capture paths require their own measurements.
+
+DMA-BUF capture can render into the client buffer. Shared memory requires readback
+and copying. Linear color conversion can add an intermediate render pass.
+Submit-to-ready measures time from after render submission to dispatch of the
+ready event, including any exported fence wait and event-loop delay. It excludes
+earlier CPU work such as synchronous readback. Compare against Moonlight's
+received, decoded and rendered frame rates to isolate downstream losses.

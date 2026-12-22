@@ -804,6 +804,8 @@ pub struct WorkspacePanelSource {
 pub struct OutputState {
     pub global: GlobalId,
     pub frame_clock: FrameClock,
+    pub virtual_tick: Option<Duration>,
+    pub virtual_sequence: u64,
     pub redraw_state: RedrawState,
     pub on_demand_vrr_enabled: bool,
     // After the last redraw, some ongoing animations still remain.
@@ -4223,6 +4225,8 @@ impl Niri {
             shader_throttle_timer: None,
             shader_state: Default::default(),
             frame_clock: FrameClock::new(refresh_interval, vrr),
+            virtual_tick: None,
+            virtual_sequence: 0,
             last_drm_sequence: None,
             vblank_throttle: VBlankThrottle::new(self.event_loop.clone(), name.connector.clone()),
             frame_callback_sequence: 0,
@@ -5200,11 +5204,14 @@ impl Niri {
         // though `render()` may run for it more than once (e.g. a screencopy re-render).
         self.panel_frame.set(self.panel_frame.get().wrapping_add(1));
 
-        while let Some((output, _)) = self.output_state.iter().find(|(_, state)| {
-            matches!(
-                state.redraw_state,
-                RedrawState::Queued | RedrawState::WaitingForEstimatedVBlankAndQueued(_)
-            )
+        while let Some((output, _)) = self.output_state.iter().find(|(output, state)| {
+            // A virtual timer acts as scanout backpressure. Coalesce damage until
+            // it fires, while DRM may retry a submission before estimated vblank.
+            matches!(state.redraw_state, RedrawState::Queued)
+                || (matches!(
+                    state.redraw_state,
+                    RedrawState::WaitingForEstimatedVBlankAndQueued(_)
+                ) && !crate::backend::VirtualOutputMarker::is_virtual(output))
         }) {
             trace!("redrawing output");
             let output = output.clone();
@@ -7239,7 +7246,14 @@ impl Niri {
             RedrawState::Queued | RedrawState::WaitingForEstimatedVBlankAndQueued(_)
         ));
 
-        let target_presentation_time = state.frame_clock.next_presentation_time();
+        // Virtual redraws already run at the software vblank. Use the actual
+        // latch time for animations, presentation feedback and capture timestamps.
+        let is_virtual = crate::backend::VirtualOutputMarker::is_virtual(output);
+        let target_presentation_time = if is_virtual {
+            get_monotonic_time()
+        } else {
+            state.frame_clock.next_presentation_time()
+        };
 
         // Freeze the clock at the target time.
         self.clock.set_unadjusted(target_presentation_time);
@@ -7396,7 +7410,14 @@ impl Niri {
         // If we didn't submit, queue the estimated timer to fire at the predicted time.
         // It will send frame callbacks if any surfaces wanted them.
         if res != RenderResult::Submitted {
-            self.queue_estimated_vblank_timer(output.clone(), target_presentation_time);
+            let deadline = if is_virtual {
+                self.output_state[output]
+                    .frame_clock
+                    .next_presentation_time()
+            } else {
+                target_presentation_time
+            };
+            self.queue_estimated_vblank_timer(output.clone(), deadline);
         }
 
         // Consume `panel_redraw_pending` here, now that `&mut self` is available again: it was
@@ -7487,7 +7508,6 @@ impl Niri {
         //
         // However, this should probably be restricted to sending frame callbacks to more surfaces,
         // to err on the safe side.
-        let is_virtual = crate::backend::VirtualOutputMarker::is_virtual(output);
         if is_virtual {
             self.send_frame_callbacks_for_virtual_output(output);
         } else {
@@ -7542,7 +7562,7 @@ impl Niri {
 
         // No use setting a zero timer, since we'll send frame callbacks anyway right after the call
         // to render(). This can happen for example with unknown presentation time from DRM.
-        if duration.is_zero() {
+        if duration.is_zero() && output_state.virtual_tick.is_none() {
             duration += output_state
                 .frame_clock
                 .refresh_interval()
@@ -8249,32 +8269,43 @@ impl Niri {
             );
         }
 
-        for mapped in self.layout.windows_for_output(output) {
-            mapped.window.take_presentation_feedback(
-                &mut feedback,
-                surface_primary_scanout_output,
-                |surface, _| {
+        // Virtual outputs have no primary scanout assignment. Restrict the
+        // fallback to output-local surfaces, never global cursor or DnD trees.
+        let virtual_output = crate::backend::VirtualOutputMarker::is_virtual(output);
+        let primary = |surface: &WlSurface, states: &SurfaceData| {
+            if virtual_output {
+                Some(output.clone())
+            } else {
+                surface_primary_scanout_output(surface, states)
+            }
+        };
+        let take_window = |mapped: &Mapped| {
+            mapped
+                .window
+                .take_presentation_feedback(&mut feedback, primary, |surface, _| {
                     surface_presentation_feedback_flags_from_states(
                         surface,
                         None,
                         render_element_states,
                     )
-                },
-            )
+                })
+        };
+        if virtual_output {
+            self.layout
+                .visible_windows_for_output(output)
+                .for_each(take_window);
+        } else {
+            self.layout.windows_for_output(output).for_each(take_window);
         }
 
         for surface in layer_map_for_output(output).layers() {
-            surface.take_presentation_feedback(
-                &mut feedback,
-                surface_primary_scanout_output,
-                |surface, _| {
-                    surface_presentation_feedback_flags_from_states(
-                        surface,
-                        None,
-                        render_element_states,
-                    )
-                },
-            );
+            surface.take_presentation_feedback(&mut feedback, primary, |surface, _| {
+                surface_presentation_feedback_flags_from_states(
+                    surface,
+                    None,
+                    render_element_states,
+                )
+            });
         }
 
         if let Some(surface) = &self.output_state[output].lock_surface {
@@ -8283,7 +8314,7 @@ impl Niri {
             take_presentation_feedback_surface_tree(
                 surface,
                 &mut feedback,
-                surface_primary_scanout_output,
+                primary,
                 |surface, _| {
                     surface_presentation_feedback_flags_from_states(
                         surface,
@@ -8299,7 +8330,7 @@ impl Niri {
                 take_presentation_feedback_surface_tree(
                     surface,
                     &mut feedback,
-                    surface_primary_scanout_output,
+                    primary,
                     |surface, _| {
                         surface_presentation_feedback_flags_from_states(
                             surface,
