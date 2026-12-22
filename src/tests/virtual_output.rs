@@ -264,3 +264,65 @@ fn virtual_output_pacing_probe() {
         );
     }
 }
+
+#[test]
+fn virtual_output_presents_client_frames() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::client::SyncData;
+
+    let mut f = Fixture::new();
+    let state = f.niri_state();
+    state
+        .backend
+        .create_virtual_output(&mut state.niri, 2560, 1440, 144, None)
+        .unwrap();
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.double_roundtrip(id);
+    let window = f.client(id).window(&surface);
+    window.set_size(400, 400);
+    window.ack_last();
+    for i in 1..=3 {
+        let client = f.client(id);
+        let callback = Arc::new(SyncData::default());
+        surface.frame(&client.qh, callback.clone());
+        client
+            .state
+            .presentation
+            .as_ref()
+            .unwrap()
+            .feedback(&surface, &client.qh, ());
+        let window = client.window(&surface);
+        window.attach_color_buffer([u32::MAX, 0, 0, u32::MAX]);
+        window.commit();
+        client.connection.flush().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while f.client(id).state.presented.len() < i || !callback.done.load(Ordering::Relaxed) {
+            assert!(
+                Instant::now() < deadline,
+                "missing feedback or callback for frame {i}"
+            );
+            // The fixture nests the server loop by fd. Its software timers
+            // also need dispatch when no clients are sending requests.
+            f.state.server.dispatch();
+            f.event_loop
+                .dispatch(Duration::from_millis(2), &mut f.state)
+                .unwrap();
+        }
+    }
+    let frames = &f.client(id).state.presented;
+    assert_eq!(frames.len(), 3);
+    for &(time, refresh, seq) in frames {
+        assert!(!time.is_zero());
+        assert_eq!(refresh, 6_944_444);
+        assert!(seq > 0);
+    }
+    for pair in frames.windows(2) {
+        assert!(pair[0].0 < pair[1].0 && pair[0].2 < pair[1].2);
+    }
+}

@@ -21,6 +21,9 @@ use smithay::reexports::wayland_protocols::wp::color_management::v1::client::wp_
 use smithay::reexports::wayland_protocols::wp::color_management::v1::client::wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1;
 use smithay::reexports::wayland_protocols::wp::color_management::v1::client::wp_image_description_info_v1::{self, WpImageDescriptionInfoV1};
 use smithay::reexports::wayland_protocols::wp::color_management::v1::client::wp_image_description_v1::{self, WpImageDescriptionV1};
+use smithay::reexports::wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::WpPresentation, wp_presentation_feedback::{self, WpPresentationFeedback},
+};
 use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
@@ -75,6 +78,8 @@ pub struct State {
     pub surfaces: HashMap<WlSurface, Surface>,
     pub seats: HashMap<WlSeat, Seat>,
 
+    pub presentation: Option<WpPresentation>,
+    pub presented: Vec<(std::time::Duration, u32, u64)>,
     pub compositor: Option<WlCompositor>,
     pub xdg_wm_base: Option<XdgWmBase>,
     pub layer_shell: Option<ZwlrLayerShellV1>,
@@ -318,6 +323,8 @@ impl Client {
             outputs: HashMap::new(),
             surfaces: HashMap::new(),
             seats: HashMap::new(),
+            presentation: None,
+            presented: Vec::new(),
             compositor: None,
             xdg_wm_base: None,
             layer_shell: None,
@@ -919,6 +926,13 @@ impl Dispatch<WlRegistry, ()> for State {
                 if interface == WlCompositor::interface().name {
                     let version = min(version, WlCompositor::interface().version);
                     state.compositor = Some(registry.bind(name, version, qh, ()));
+                } else if interface == WpPresentation::interface().name {
+                    state.presentation = Some(registry.bind(
+                        name,
+                        version.min(WpPresentation::interface().version),
+                        qh,
+                        (),
+                    ));
                 } else if interface == XdgWmBase::interface().name {
                     let version = min(version, XdgWmBase::interface().version);
                     state.xdg_wm_base = Some(registry.bind(name, version, qh, ()));
@@ -1553,3 +1567,33 @@ impl Dispatch<WpColorManagementSurfaceV1, ()> for State {
 }
 
 wayland_client::delegate_noop!(State: ignore smithay::reexports::wayland_protocols::wp::color_management::v1::client::wp_image_description_creator_icc_v1::WpImageDescriptionCreatorIccV1);
+
+wayland_client::delegate_noop!(State: ignore WpPresentation);
+
+impl Dispatch<WpPresentationFeedback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_presentation_feedback::Event::Presented {
+            tv_sec_hi,
+            tv_sec_lo,
+            tv_nsec,
+            refresh,
+            seq_hi,
+            seq_lo,
+            ..
+        } = event
+        {
+            let secs = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+            let seq = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
+            state
+                .presented
+                .push((std::time::Duration::new(secs, tv_nsec), refresh, seq));
+        }
+    }
+}
