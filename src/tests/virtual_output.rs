@@ -180,3 +180,87 @@ fn touch_input_targets_virtual_output_when_focused() {
     let touch_output = f.niri().output_for_touch().unwrap().clone();
     assert_eq!(touch_output, virt);
 }
+
+#[test]
+fn virtual_output_coalesces_damage_and_rearms_on_mode_change() {
+    use std::time::Duration;
+    let mut f = Fixture::new();
+    let state = f.niri_state();
+    let name = state
+        .backend
+        .create_virtual_output(&mut state.niri, 2560, 1440, 144, None)
+        .unwrap();
+    let output = f.niri_output(1);
+    assert_eq!(output.current_mode().unwrap().refresh, 144_000);
+    let state = f.niri_state();
+    for _ in 0..10 {
+        state.niri.queue_redraw(&output);
+        state.niri.redraw_queued_outputs(&mut state.backend);
+    }
+    assert_eq!(state.niri.output_state[&output].virtual_sequence, 1);
+    state.apply_transient_output_config(
+        &name,
+        niri_ipc::OutputAction::CustomMode {
+            mode: niri_ipc::ConfiguredMode {
+                width: 2560,
+                height: 1440,
+                refresh: Some(119.88),
+            },
+        },
+    );
+    state.niri.redraw_queued_outputs(&mut state.backend);
+    let clock = &state.niri.output_state[&output];
+    assert_eq!(clock.virtual_sequence, 2);
+    assert_eq!(output.current_mode().unwrap().refresh, 119_880);
+    assert_eq!(
+        clock.frame_clock.refresh_interval(),
+        Some(Duration::from_nanos(8_341_675))
+    );
+}
+
+#[test]
+#[ignore = "wall-clock diagnostic for the host event loop"]
+fn virtual_output_pacing_probe() {
+    use std::time::{Duration, Instant};
+    for hz in [60, 120, 144, 165, 240] {
+        let mut f = Fixture::new();
+        let state = f.niri_state();
+        state
+            .backend
+            .create_virtual_output(&mut state.niri, 2560, 1440, hz, None)
+            .unwrap();
+        let output = f.niri_output(1);
+        let server = &mut f.state.server;
+        let state = &mut server.state;
+        let mut times = Vec::new();
+        let start = Instant::now();
+        let mut seq = 0;
+        while times.len() <= 300 {
+            state.niri.queue_redraw(&output);
+            state.niri.redraw_queued_outputs(&mut state.backend);
+            let current = state.niri.output_state[&output].virtual_sequence;
+            if current != seq {
+                times.push(Instant::now());
+                seq = current;
+            }
+            // Model damage queued by a client before the timer fires.
+            state.niri.queue_redraw(&output);
+            assert!(start.elapsed() < Duration::from_secs(15));
+            server
+                .event_loop
+                .dispatch(Duration::from_millis(50), state)
+                .unwrap();
+        }
+        let mut errors: Vec<_> = times
+            .windows(2)
+            .map(|pair| ((pair[1] - pair[0]).as_secs_f64() * 1000. - 1000. / hz as f64).abs())
+            .collect();
+        errors.sort_by(f64::total_cmp);
+        eprintln!(
+            "{hz} Hz: {:.2} fps, p99 absolute interval error {:.3} ms, {} skipped slots",
+            300. / (times[300] - times[0]).as_secs_f64(),
+            errors[296],
+            seq - 301
+        );
+    }
+}

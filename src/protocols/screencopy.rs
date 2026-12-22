@@ -682,6 +682,14 @@ impl Screencopy {
         let tv_sec_hi = (timestamp.as_secs() >> 32) as u32;
         let tv_sec_lo = (timestamp.as_secs() & 0xFFFFFFFF) as u32;
         let tv_nsec = timestamp.subsec_nanos();
+        trace!(
+            output = %self.output().name(),
+            time_ns = get_monotonic_time().as_nanos() as u64,
+            submit_ns = timestamp.as_nanos() as u64,
+            dmabuf = matches!(self.buffer, CaptureBuffer::Dma(_)),
+            damage = self.with_damage,
+            "screencopy ready"
+        );
         self.frame.ready(tv_sec_hi, tv_sec_lo, tv_nsec);
 
         // Mark frame as submitted to ensure destructor isn't run.
