@@ -10,7 +10,7 @@ use smithay::utils::Size;
 
 use super::{IpcOutputMap, OutputId, VirtualOutputMarker};
 use crate::frame_clock::FrameClock;
-use crate::niri::Niri;
+use crate::niri::{Niri, RedrawState};
 use crate::utils::logical_output;
 
 pub(super) struct BuiltVirtualOutput {
@@ -22,15 +22,17 @@ pub(super) struct BuiltVirtualOutput {
 }
 
 pub(super) fn refresh_interval_from_millihz(refresh_millihz: u64) -> Duration {
-    let refresh_millihz = refresh_millihz.max(1);
-    let interval_nanos = 1_000_000_000_000 / refresh_millihz;
+    let mhz = u64::from(normalize_refresh(refresh_millihz));
+    Duration::from_nanos((1_000_000_000_000 + mhz / 2) / mhz)
+}
 
-    // Clamp extremely low refresh rates to a reasonable pacing interval.
-    // This matches existing virtual-output code paths (off/on + mode changes).
-    if interval_nanos >= 1_000_000_000 {
-        Duration::from_micros(16_667)
+// FrameClock requires sub-second intervals. Keep advertised and paced
+// refresh identical on creation, reconfiguration and reconnect.
+fn normalize_refresh(mhz: u64) -> u32 {
+    if mhz <= 1000 {
+        60_000
     } else {
-        Duration::from_nanos(interval_nanos)
+        mhz.min(i32::MAX as u64) as u32
     }
 }
 
@@ -61,14 +63,7 @@ pub(super) fn build_headless_virtual_output(
     refresh_millihz: u32,
     name: Option<String>,
 ) -> BuiltVirtualOutput {
-    let refresh_millihz = if refresh_millihz < 2_000 {
-        60_000
-    } else {
-        refresh_millihz
-    };
-
-    let refresh_millihz = refresh_millihz.clamp(1, i32::MAX as u32);
-    let refresh_millihz = refresh_millihz as i32;
+    let refresh_millihz = normalize_refresh(refresh_millihz.into()) as i32;
 
     let is_unnamed = name.is_none();
     let n = if is_unnamed {
@@ -212,7 +207,7 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
                         i32::from(mode_config.mode.width),
                         i32::from(mode_config.mode.height),
                     )),
-                    refresh: refresh_millihz,
+                    refresh: normalize_refresh(refresh_millihz as u64) as i32,
                 }
             })
         });
@@ -274,6 +269,15 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
                 if let Some(output_state) = niri.output_state.get_mut(output) {
                     let refresh_millihz = new_mode.refresh.max(1) as u64;
                     let refresh_interval = refresh_interval_from_millihz(refresh_millihz);
+                    output_state.virtual_tick = None;
+                    // Don't gate the new mode on a pending deadline from the old one.
+                    if let RedrawState::WaitingForEstimatedVBlank(token)
+                    | RedrawState::WaitingForEstimatedVBlankAndQueued(token) =
+                        output_state.redraw_state
+                    {
+                        niri.event_loop.remove(token);
+                        output_state.redraw_state = RedrawState::Queued;
+                    }
                     output_state.frame_clock = FrameClock::new(Some(refresh_interval), false);
                 }
             }
@@ -296,5 +300,77 @@ pub(super) fn apply_config_to_managed_virtual_outputs(
                 niri.queue_redraw(&output);
             }
         }
+    }
+}
+
+// Virtual presentation is the compositor's latch point. Capture consumers render
+// independently below Niri::redraw and signal their own completion fences.
+pub(super) fn render(niri: &mut Niri, output: &Output, now: Duration) -> super::RenderResult {
+    use smithay::backend::renderer::element::RenderElementStates;
+    use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+    use smithay::wayland::presentation::Refresh;
+
+    let state = niri.output_state.get_mut(output).unwrap();
+    let interval = state.frame_clock.refresh_interval();
+    // Only synthetic test outputs have no configured frame interval.
+    let period = interval.unwrap_or(Duration::from_micros(16_667));
+    let (tick, elapsed) = virtual_tick(state.virtual_tick, now, period);
+    state.virtual_tick = Some(tick);
+    state.virtual_sequence = state.virtual_sequence.wrapping_add(elapsed);
+    let sequence = state.virtual_sequence;
+    state.frame_clock.presented(tick);
+    trace!(output = %output.name(), sequence, time_ns = now.as_nanos() as u64,
+        late_ns = (now - tick).as_nanos() as u64, period_ns = period.as_nanos() as u64,
+        "virtual presentation");
+
+    niri.queue_estimated_vblank_timer(output.clone(), tick + period);
+    niri.take_presentation_feedbacks(output, &RenderElementStates::default())
+        .presented::<_, smithay::utils::Monotonic>(
+            now,
+            interval.map_or(Refresh::Unknown, Refresh::Fixed),
+            sequence,
+            wp_presentation_feedback::Kind::empty(),
+        );
+    super::RenderResult::Submitted
+}
+
+// Keep the phase across late wakes and skip missed slots without replaying them.
+fn virtual_tick(previous: Option<Duration>, now: Duration, period: Duration) -> (Duration, u64) {
+    let Some(previous) = previous else {
+        return (now, 1);
+    };
+    let delta = now.saturating_sub(previous).as_nanos();
+    let ns = period.as_nanos();
+    (
+        now - Duration::from_nanos((delta % ns) as u64),
+        (delta / ns) as u64,
+    )
+}
+
+#[test]
+fn virtual_output_deadlines_keep_phase() {
+    for (mhz, ns) in [
+        (60_000, 16_666_667),
+        (120_000, 8_333_333),
+        (144_000, 6_944_444),
+        (165_000, 6_060_606),
+        (240_000, 4_166_667),
+        (59_940, 16_683_350),
+    ] {
+        let period = refresh_interval_from_millihz(mhz);
+        assert_eq!(period, Duration::from_nanos(ns));
+        let start = Duration::from_secs(123);
+        let mut tick = start;
+        for i in 1..=1000 {
+            let late = Duration::from_micros((i % 13 * 100) as u64);
+            let (next, elapsed) = virtual_tick(Some(tick), tick + period + late, period);
+            assert_eq!(elapsed, 1);
+            assert_eq!(next, start + i * period);
+            tick = next;
+        }
+        assert_eq!(
+            virtual_tick(Some(tick), tick + period * 4 + period / 2, period),
+            (tick + period * 4, 4)
+        );
     }
 }
