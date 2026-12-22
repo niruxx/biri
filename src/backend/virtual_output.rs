@@ -319,7 +319,7 @@ pub(super) fn render(niri: &mut Niri, output: &Output, now: Duration) -> super::
     state.virtual_sequence = state.virtual_sequence.wrapping_add(elapsed);
     let sequence = state.virtual_sequence;
     state.frame_clock.presented(tick);
-    trace!(output = %output.name(), sequence, time_ns = now.as_nanos() as u64,
+    debug!(target: "biri_virtual", output = %output.name(), sequence, time_ns = now.as_nanos() as u64,
         late_ns = (now - tick).as_nanos() as u64, period_ns = period.as_nanos() as u64,
         "virtual presentation");
 

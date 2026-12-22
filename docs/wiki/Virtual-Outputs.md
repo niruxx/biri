@@ -273,7 +273,7 @@ in milliseconds. Repeat under host load to check scheduler sensitivity.
    use the session journal. Enabling it in a terminal after startup has no effect.
 
    ```sh
-   export RUST_LOG='warn,niri::backend::virtual_output=trace,niri::protocols::screencopy=trace'
+   export RUST_LOG='warn,biri_virtual=debug'
    ```
 
 2. Use the existing virtual output or create one with
